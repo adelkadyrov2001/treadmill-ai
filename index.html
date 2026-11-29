@@ -6,11 +6,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Impulse FatBurn AI — Тренер пульса</title>
-  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/styles.css?v=2" />
 </head>
 <body>
   <header class="app-header">
-    <div class="brand-title">Impulse FatBurn AI</div>
+    <div class="brand-title">Impulse FatBurn AI <span style="font-size: 11px; color: var(--muted); font-weight: 500;">v1.1</span></div>
     <div id="bleStatusPill" class="ble-pill">Датчик не подключён</div>
   </header>
 
@@ -29,6 +29,7 @@
           <span class="muted-note">Расширенный поиск Bluetooth (если Mi Band 10 не виден сразу)</span>
         </label>
         <div id="bleHintMsg" class="muted-note">На Mi Band 10 включите: Настройки → Делиться пульсом.</div>
+        <div id="bleErrorBox" class="status-banner hidden" style="margin-top: 8px; border-color: rgba(239, 68, 68, 0.6); color: #fca5a5;"></div>
       </div>
 
       <!-- Главное табло пульса -->
@@ -354,13 +355,14 @@
           <input id="inpVoiceRate" type="range" min="0.85" max="1.25" step="0.05" />
         </div>
         <button id="btnTestVoice" class="btn btn-sm" style="width: 100%;">Проверить голос и звук на iPhone</button>
+        <div id="voiceTestStatus" class="muted-note" style="margin-top: 8px;"></div>
       </div>
 
       <div class="card">
         <div class="card-title">ИИ-агент Gemini (Google AI Studio Free API)</div>
         <div class="field">
           <label for="inpApiKey">API-ключ (хранится только на вашем устройстве)</label>
-          <input id="inpApiKey" type="password" placeholder="AIza..." autocomplete="off" />
+          <input id="inpApiKey" type="password" placeholder="AQ... или AIza..." autocomplete="off" />
         </div>
         <div class="grid-2">
           <div class="field">
@@ -411,6 +413,6 @@
     </button>
   </nav>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js?v=2"></script>
 </body>
 </html>

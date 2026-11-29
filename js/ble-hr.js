@@ -3,11 +3,13 @@
  * + встроенный физиологический симулятор «Демо-пульс» для проверки дома без зала.
  */
 
-import { computeTreadmillMetrics } from './physiology.js';
+import { computeTreadmillMetrics } from './physiology.js?v=2';
 
+const HR_SERVICE_NAME = 'heart_rate';
 const HR_SERVICE_UUID = 0x180d;
-const HR_CHAR_UUID = 0x2a37;
 const HR_SERVICE_128 = '0000180d-0000-1000-8000-00805f9b34fb';
+const HR_CHAR_NAME = 'heart_rate_measurement';
+const HR_CHAR_UUID = 0x2a37;
 
 export class BleHeartRateClient {
   constructor({ onHeartRate, onStatusChange, onError }) {
@@ -48,23 +50,26 @@ export class BleHeartRateClient {
     this.stopDemo();
 
     if (!BleHeartRateClient.isSupported()) {
-      const msg = 'Web Bluetooth недоступен в этом браузере. На iPhone откройте ссылку через приложение Bluefy.';
+      const msg = 'Web Bluetooth недоступен в этом браузере. На iPhone откройте ссылку через приложение Bluefy (не Safari и не Telegram).';
+      this._emitStatus('disconnected', 'Нет Web Bluetooth');
       this.onError?.(msg);
       throw new Error(msg);
     }
 
     this.manualDisconnect = false;
     this._emitStatus('searching', 'Поиск браслета...');
+    let step = 'поиск устройства (requestDevice)';
 
     try {
+      // В Bluefy на iOS важно не дублировать один и тот же UUID в разных форматах в optionalServices
       const options = broadSearch
         ? {
             acceptAllDevices: true,
-            optionalServices: [HR_SERVICE_UUID, 'heart_rate', HR_SERVICE_128],
+            optionalServices: [HR_SERVICE_NAME],
           }
         : {
-            filters: [{ services: [HR_SERVICE_UUID] }],
-            optionalServices: [HR_SERVICE_UUID, 'heart_rate', HR_SERVICE_128],
+            filters: [{ services: [HR_SERVICE_NAME] }],
+            optionalServices: [HR_SERVICE_NAME],
           };
 
       const device = await navigator.bluetooth.requestDevice(options);
@@ -76,17 +81,24 @@ export class BleHeartRateClient {
       this.device.addEventListener('gattserverdisconnected', this._handleDisconnected);
       this.reconnectAttempts = 0;
 
+      step = 'подключение к GATT-серверу';
       await this._connectGatt();
       return {
         id: device.id,
         name: device.name || 'Mi Band 10 (HR)',
       };
     } catch (err) {
-      const text = err?.name === 'NotFoundError'
-        ? 'Выбор браслета отменён. Убедитесь, что на Mi Band 10 включено «Делиться пульсом».'
-        : `Ошибка Bluetooth: ${err?.message || err}`;
-      this._emitStatus('disconnected', text);
-      this.onError?.(text);
+      const rawMsg = `${err?.name || 'Error'}: ${err?.message || err}`;
+      let hint;
+      if (err?.name === 'NotFoundError') {
+        hint = 'Устройство не выбрано или не найдено. 1) На Mi Band 10 включите «Делиться пульсом». 2) Полностью закройте приложение Mi Fitness (смахните из памяти). 3) Поставьте галочку «Расширенный поиск Bluetooth».';
+      } else if (err?.name === 'SecurityError' || err?.name === 'NotAllowedError') {
+        hint = `Нет доступа к Bluetooth (${rawMsg}). Проверьте: Настройки iPhone → Bluefy → Bluetooth = Вкл.`;
+      } else {
+        hint = `Ошибка на шаге «${step}» (${rawMsg}). Закройте Mi Fitness, включите на браслете «Делиться пульсом» и попробуйте «Расширенный поиск Bluetooth».`;
+      }
+      this._emitStatus('disconnected', 'Ошибка Bluetooth');
+      this.onError?.(hint);
       throw err;
     }
   }
@@ -100,16 +112,20 @@ export class BleHeartRateClient {
 
     let service;
     try {
-      service = await server.getPrimaryService(HR_SERVICE_UUID);
+      service = await server.getPrimaryService(HR_SERVICE_NAME);
     } catch {
-      service = await server.getPrimaryService(HR_SERVICE_128);
+      try {
+        service = await server.getPrimaryService(HR_SERVICE_UUID);
+      } catch {
+        service = await server.getPrimaryService(HR_SERVICE_128);
+      }
     }
 
     let characteristic;
     try {
-      characteristic = await service.getCharacteristic(HR_CHAR_UUID);
+      characteristic = await service.getCharacteristic(HR_CHAR_NAME);
     } catch {
-      characteristic = await service.getCharacteristic('heart_rate_measurement');
+      characteristic = await service.getCharacteristic(HR_CHAR_UUID);
     }
 
     if (this.characteristic) {
@@ -188,13 +204,11 @@ export class BleHeartRateClient {
       const { incline, speed, restingHr, age, weightKg } = this.demoLoad;
       const metrics = computeTreadmillMetrics(speed, incline, weightKg);
       const hrMax = 208 - 0.7 * (Number(age) || 35);
-      // Реалистичный отклик пульса на VO2: при VO2 ~ 12.5 => ~108-115, при VO2 ~ 22 => ~142-150
       const targetHr = Math.min(
         hrMax - 4,
         (Number(restingHr) || 62) + 12 + (metrics.vo2 - 3.5) * 4.1
       );
 
-      // Экспоненциальное приближение с постоянной времени ~45 сек + микрошум ±1.5 уд/мин
       const tau = 0.025;
       const noise = (Math.random() - 0.5) * 2.2;
       this.demoHr = this.demoHr + (targetHr - this.demoHr) * tau + noise * 0.25;

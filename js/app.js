@@ -2,11 +2,11 @@
  * Точка входа UI и связывание модулей приложения.
  */
 
-import { AudioWakeManager } from './audio-wake.js';
-import { BleHeartRateClient } from './ble-hr.js';
-import { drawHeartRateChart } from './chart.js';
-import { GeminiCoachClient } from './gemini-coach.js';
-import { computeHeartRateZones } from './physiology.js';
+import { AudioWakeManager } from './audio-wake.js?v=2';
+import { BleHeartRateClient } from './ble-hr.js?v=2';
+import { drawHeartRateChart } from './chart.js?v=2';
+import { GeminiCoachClient } from './gemini-coach.js?v=2';
+import { computeHeartRateZones } from './physiology.js?v=2';
 import {
   appendHistoryRecord,
   clearHistory,
@@ -18,8 +18,8 @@ import {
   saveLastBleInfo,
   saveProfile,
   savePrograms,
-} from './storage.js';
-import { WorkoutEngine } from './workout-engine.js';
+} from './storage.js?v=2';
+import { WorkoutEngine } from './workout-engine.js?v=2';
 
 let profile = loadProfile();
 let apiConfig = loadApiConfig();
@@ -45,7 +45,10 @@ const ble = new BleHeartRateClient({
     updateBleStatusUI(state, msg);
   },
   onError: (msg) => {
-    $('bleHintMsg').textContent = msg;
+    $('bleHintMsg').textContent = 'Подключение не выполнено';
+    const box = $('bleErrorBox');
+    box.textContent = msg;
+    box.classList.remove('hidden');
   },
 });
 
@@ -128,7 +131,9 @@ function bindNavigation() {
 
 function bindBleControls() {
   $('btnConnectBle').addEventListener('click', async () => {
-    await audio.unlockAndKeepAwake(false);
+    // Синхронная разблокировка аудио без await, чтобы не потерять user-gesture для requestDevice() в Bluefy!
+    audio.unlockSync();
+    $('bleErrorBox').classList.add('hidden');
     const broad = $('chkBroadBle').checked;
     try {
       const info = await ble.connectBle(broad);
@@ -139,8 +144,9 @@ function bindBleControls() {
     }
   });
 
-  $('btnToggleDemo').addEventListener('click', async () => {
-    await audio.unlockAndKeepAwake(false);
+  $('btnToggleDemo').addEventListener('click', () => {
+    audio.unlockSync();
+    $('bleErrorBox').classList.add('hidden');
     ble.startDemo({
       incline: engine.incline,
       speed: engine.speed,
@@ -153,6 +159,7 @@ function bindBleControls() {
 
   $('btnDisconnectBle').addEventListener('click', () => {
     ble.disconnect();
+    $('bleErrorBox').classList.add('hidden');
     $('bleHintMsg').textContent = 'На Mi Band 10 включите: Настройки → Делиться пульсом.';
   });
 }
@@ -188,7 +195,7 @@ function bindWorkoutControls() {
   });
 
   $('btnStartWorkout').addEventListener('click', async () => {
-    await audio.unlockAndKeepAwake(profile.keepScreenAwake);
+    await audio.unlockAndKeepAwake(profile.keepScreenAwake, { warmupSpeech: true });
     $('summaryCard').classList.add('hidden');
 
     const program = selectedMode === 'program'
@@ -603,14 +610,22 @@ function bindSettingsControls() {
     $('voiceRateVal').textContent = $('inpVoiceRate').value;
   });
 
-  $('btnTestVoice').addEventListener('click', async () => {
-    await audio.unlockAndKeepAwake(false);
+  $('btnTestVoice').addEventListener('click', () => {
+    audio.unlockSync();
     audio.setPreferences({
       voiceEnabled: $('chkVoiceEnabled').checked,
       beepEnabled: $('chkBeepEnabled').checked,
       voiceRate: Number($('inpVoiceRate').value) || 1.0,
     });
-    audio.speak('Голос тренера настроен. Пульс в зоне жиросжигания, держим темп.', { cue: 'step' });
+    const statusEl = $('voiceTestStatus');
+    statusEl.textContent = 'Запуск звука и речи...';
+    audio.speak('Голос тренера настроен. Пульс в зоне жиросжигания, держим темп.', {
+      cue: 'step',
+      immediate: true,
+      onStatus: (msg) => {
+        statusEl.textContent = msg;
+      },
+    });
   });
 
   $('btnTestApi').addEventListener('click', async () => {

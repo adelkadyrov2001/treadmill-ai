@@ -12,7 +12,7 @@ import {
   computeTreadmillMetrics,
   estimateFatShareByHr,
   HeartRateFilter,
-} from './physiology.js';
+} from './physiology.js?v=2';
 
 export class WorkoutEngine {
   constructor({ getProfile, getApiConfig, audio, coach, onTick, onCoachAdvice, onFinish }) {

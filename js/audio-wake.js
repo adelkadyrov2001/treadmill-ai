@@ -1,8 +1,8 @@
 /**
  * Аудио-подсистема и защита от засыпания экрана в iOS Bluefy / WKWebView:
- * 1. Двойной анти-сон: Wake Lock API + скрытый цикл беззвучного 1x1 MP4 видео.
- * 2. Разблокировка AudioContext и SpeechSynthesis строго внутри пользовательского клика.
- * 3. Фикс залипания очереди WebKit TTS (window.speechSynthesis.cancel() перед новой фразой).
+ * 1. Синхронная разблокировка AudioContext + navigator.audioSession ('playback') внутри клика.
+ * 2. Синхронный запуск SpeechSynthesis без разрыва user-gesture цепочки в iOS WebKit.
+ * 3. Двойной анти-сон: Wake Lock API + скрытый цикл беззвучного 1x1 MP4 видео.
  */
 
 const SILENT_LOOP_MP4_DATA_URI =
@@ -18,6 +18,7 @@ export class AudioWakeManager {
     this.voiceRate = 1.0;
     this.voiceEnabled = true;
     this.beepEnabled = true;
+    this._activeUtterance = null;
 
     this._initVoices();
   }
@@ -44,10 +45,17 @@ export class AudioWakeManager {
   }
 
   /**
-   * Вызывается строго в обработчике клика пользователя («Старт» / «Подключить» / «Тест голоса»).
+   * Синхронная разблокировка аудио строго в момент клика пользователя (без await!).
    */
-  async unlockAndKeepAwake(keepAwake = true) {
-    // 1. Разблокировка Web Audio API
+  unlockSync() {
+    try {
+      if (navigator.audioSession) {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch {
+      // ignore
+    }
+
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
@@ -55,29 +63,44 @@ export class AudioWakeManager {
           this.audioCtx = new AudioCtx();
         }
         if (this.audioCtx.state === 'suspended') {
-          await this.audioCtx.resume();
+          this.audioCtx.resume();
         }
+        // Тихий 1-сэмпловый импульс для надёжной активации аудиоканала в iOS WebKit
+        const buffer = this.audioCtx.createBuffer(1, 1, 22050);
+        const src = this.audioCtx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(this.audioCtx.destination);
+        src.start(0);
       }
     } catch (err) {
-      console.warn('[Audio] Не удалось разблокировать AudioContext:', err);
+      console.warn('[Audio] Ошибка синхронной разблокировки AudioContext:', err);
     }
 
-    // 2. Разблокировка SpeechSynthesis на iOS WebKit
-    try {
-      if ('speechSynthesis' in window) {
-        this._initVoices();
-        const warmup = new SpeechSynthesisUtterance('');
-        warmup.volume = 0;
-        window.speechSynthesis.speak(warmup);
+    this._initVoices();
+  }
+
+  /**
+   * Вызывается строго в обработчике клика пользователя («Старт» / «Подключить»).
+   */
+  async unlockAndKeepAwake(keepAwake = true, { warmupSpeech = false } = {}) {
+    this.unlockSync();
+
+    if (warmupSpeech) {
+      try {
+        if ('speechSynthesis' in window) {
+          const warmup = new SpeechSynthesisUtterance(' ');
+          warmup.volume = 0;
+          this._activeUtterance = warmup;
+          window.speechSynthesis.speak(warmup);
+        }
+      } catch {
+        // ignore
       }
-    } catch (err) {
-      console.warn('[Audio] Ошибка прогрева TTS:', err);
     }
 
     if (!keepAwake) return;
     this.wakeActive = true;
 
-    // 3. Стандартный Wake Lock API (если поддерживается)
     try {
       if ('wakeLock' in navigator) {
         this.wakeLock = await navigator.wakeLock.request('screen');
@@ -89,7 +112,6 @@ export class AudioWakeManager {
       // В Bluefy WKWebView может бросать NotAllowedError — страхуемся скрытым MP4
     }
 
-    // 4. Резервный анти-сон через скрытое зацикленное MP4-видео 1x1
     try {
       if (!this.videoEl) {
         const video = document.createElement('video');
@@ -156,26 +178,33 @@ export class AudioWakeManager {
    * @param {'step' | 'countdown' | 'alert' | 'up' | 'down'} type
    */
   playCue(type = 'step') {
-    if (!this.beepEnabled || !this.audioCtx) return;
+    if (!this.beepEnabled || !this.audioCtx) return false;
+    if (this.audioCtx.state === 'suspended') {
+      try {
+        this.audioCtx.resume();
+      } catch {
+        // ignore
+      }
+    }
 
     const now = this.audioCtx.currentTime;
     const patterns = {
-      countdown: [{ f: 660, d: 0.08, t: 0 }],
+      countdown: [{ f: 660, d: 0.1, t: 0 }],
       step: [
-        { f: 587, d: 0.1, t: 0 },
-        { f: 880, d: 0.18, t: 0.13 },
+        { f: 587, d: 0.12, t: 0 },
+        { f: 880, d: 0.22, t: 0.14 },
       ],
       up: [
-        { f: 523, d: 0.09, t: 0 },
-        { f: 659, d: 0.12, t: 0.11 },
+        { f: 523, d: 0.1, t: 0 },
+        { f: 659, d: 0.15, t: 0.12 },
       ],
       down: [
-        { f: 659, d: 0.09, t: 0 },
-        { f: 494, d: 0.14, t: 0.11 },
+        { f: 659, d: 0.1, t: 0 },
+        { f: 494, d: 0.16, t: 0.12 },
       ],
       alert: [
-        { f: 880, d: 0.11, t: 0 },
-        { f: 880, d: 0.11, t: 0.16 },
+        { f: 880, d: 0.13, t: 0 },
+        { f: 880, d: 0.13, t: 0.18 },
       ],
     };
 
@@ -187,29 +216,36 @@ export class AudioWakeManager {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(note.f, now + note.t);
         gain.gain.setValueAtTime(0.001, now + note.t);
-        gain.gain.exponentialRampToValueAtTime(0.18, now + note.t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.35, now + note.t + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.001, now + note.t + note.d);
         osc.connect(gain);
         gain.connect(this.audioCtx.destination);
         osc.start(now + note.t);
         osc.stop(now + note.t + note.d + 0.02);
       } catch {
-        // ignore
+        return false;
       }
     }
+    return true;
   }
 
   /**
    * Озвучка подсказки на русском с обходом бага зависания очереди WebKit.
    */
-  speak(text, { cue = null } = {}) {
-    if (cue) {
-      this.playCue(cue);
+  speak(text, { cue = null, immediate = false, onStatus = null } = {}) {
+    const cuePlayed = cue ? this.playCue(cue) : false;
+    if (!this.voiceEnabled || !text) {
+      onStatus?.(cuePlayed ? 'Звуковой сигнал проигран (голос выключен).' : 'Звук отключён в настройках.');
+      return;
     }
-    if (!this.voiceEnabled || !text || !('speechSynthesis' in window)) return;
+
+    if (!('speechSynthesis' in window)) {
+      onStatus?.('SpeechSynthesis недоступен в этом браузере (сработал только бип).');
+      return;
+    }
 
     try {
-      // Критично для iOS WebKit: сбрасываем предыдущую очередь перед новой репликой
+      this._initVoices();
       window.speechSynthesis.cancel();
 
       const utterance = new SpeechSynthesisUtterance(text);
@@ -219,17 +255,36 @@ export class AudioWakeManager {
       }
       utterance.rate = Math.min(1.25, Math.max(0.8, Number(this.voiceRate) || 1.0));
       utterance.pitch = 1.0;
+      utterance.volume = 1.0;
 
-      // Небольшая задержка после cancel() предотвращает проглатывание первого слога в iOS
-      setTimeout(() => {
-        try {
-          window.speechSynthesis.speak(utterance);
-        } catch {
-          // ignore
-        }
-      }, 60);
+      // Храним ссылку глобально на экземпляре, чтобы iOS GC не прервал фразу на середине
+      this._activeUtterance = utterance;
+
+      utterance.onstart = () => {
+        const vName = this.russianVoice?.name || 'системный ru-RU';
+        onStatus?.(`Озвучка идёт (${vName}).`);
+      };
+      utterance.onend = () => {
+        const vName = this.russianVoice?.name || 'системный ru-RU';
+        onStatus?.(`Готово: голос (${vName}) и бип работают.`);
+      };
+      utterance.onerror = (ev) => {
+        onStatus?.(`Ошибка TTS: ${ev?.error || 'unknown'}. Если слышен только бип — проверьте боковой рычажок без звука на iPhone или громкость медиа.`);
+      };
+
+      if (immediate) {
+        window.speechSynthesis.speak(utterance);
+      } else {
+        setTimeout(() => {
+          try {
+            window.speechSynthesis.speak(utterance);
+          } catch {
+            // ignore
+          }
+        }, 80);
+      }
     } catch (err) {
-      console.warn('[TTS] Ошибка озвучки:', err);
+      onStatus?.(`Ошибка озвучки: ${err?.message || err}`);
     }
   }
 }

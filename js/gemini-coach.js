@@ -1,11 +1,10 @@
 /**
- * ИИ-агент тренера на базе Gemini Interactions API (v1beta/interactions, Api-Revision: 2026-05-20).
+ * ИИ-агент тренера на базе Gemini Interactions API (v1beta/interactions).
  * Поддерживает строгий JSON Schema output, автоматический фоллбэк 3.8-flash -> 3.5-flash-lite
  * и детерминированный оффлайн-тренер при отсутствии сети или API-ключа.
  */
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
-const API_REVISION = '2026-05-20';
 
 const COACH_RESPONSE_SCHEMA = {
   type: 'object',
@@ -74,7 +73,7 @@ export class GeminiCoachClient {
       input: 'Скажи ровно: «Связь с тренером Gemini установлена».',
       generation_config: {
         thinking_level: 'low',
-        max_output_tokens: 120,
+        max_output_tokens: 300,
       },
     };
 
@@ -208,7 +207,6 @@ export class GeminiCoachClient {
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
-          'Api-Revision': API_REVISION,
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -229,6 +227,10 @@ export class GeminiCoachClient {
     } catch (err) {
       if (err?.name === 'AbortError') {
         throw new Error('Таймаут ответа Gemini API');
+      }
+      const msg = String(err?.message || err);
+      if (msg.includes('Failed to fetch') || msg.includes('Load failed') || msg.includes('NetworkError')) {
+        throw new Error('Нет связи с Google API (проверьте VPN на iPhone и интернет).');
       }
       throw err;
     } finally {
