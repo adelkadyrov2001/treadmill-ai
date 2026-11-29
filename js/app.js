@@ -1,12 +1,12 @@
 /**
- * Точка входа UI и связывание модулей приложения.
+ * Точка входа UI, тактильного отклика и связывания модулей приложения (v1.3).
  */
 
-import { AudioWakeManager } from './audio-wake.js?v=2';
-import { BleHeartRateClient } from './ble-hr.js?v=2';
-import { drawHeartRateChart } from './chart.js?v=2';
-import { GeminiCoachClient } from './gemini-coach.js?v=2';
-import { computeHeartRateZones } from './physiology.js?v=2';
+import { AudioWakeManager } from './audio-wake.js?v=4';
+import { BleHeartRateClient } from './ble-hr.js?v=4';
+import { drawHeartRateChart } from './chart.js?v=4';
+import { GeminiCoachClient } from './gemini-coach.js?v=4';
+import { computeHeartRateZones } from './physiology.js?v=4';
 import {
   appendHistoryRecord,
   clearHistory,
@@ -18,8 +18,8 @@ import {
   saveLastBleInfo,
   saveProfile,
   savePrograms,
-} from './storage.js?v=2';
-import { WorkoutEngine } from './workout-engine.js?v=2';
+} from './storage.js?v=4';
+import { WorkoutEngine } from './workout-engine.js?v=4';
 
 let profile = loadProfile();
 let apiConfig = loadApiConfig();
@@ -29,6 +29,8 @@ let selectedMode = 'free';
 let selectedProgramId = programs[0]?.id || null;
 let builderSteps = [];
 let latestCoachAdvice = null;
+let toastTimer = null;
+let activeFeedbackBtn = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,12 +41,14 @@ const coach = new GeminiCoachClient(() => apiConfig);
 
 const ble = new BleHeartRateClient({
   onHeartRate: (hr, ts) => {
+    pulseHeartIcon();
     engine.pushRawHeartRate(hr, ts);
   },
   onStatusChange: (state, msg) => {
     updateBleStatusUI(state, msg);
   },
   onError: (msg) => {
+    $('bleCard').classList.remove('hidden');
     $('bleHintMsg').textContent = 'Подключение не выполнено';
     const box = $('bleErrorBox');
     box.textContent = msg;
@@ -59,15 +63,24 @@ const engine = new WorkoutEngine({
   coach,
   onTick: (snapshot) => renderWorkoutTick(snapshot),
   onCoachAdvice: (advice) => renderCoachAdvice(advice),
+  onCoachLoading: (isLoading) => {
+    $('coachThinkingBadge').classList.toggle('hidden', !isLoading);
+    if (!isLoading && activeFeedbackBtn) {
+      activeFeedbackBtn.classList.remove('is-loading');
+      activeFeedbackBtn = null;
+    }
+  },
   onFinish: (record) => {
     audio.releaseWakeLock();
     history = appendHistoryRecord(record);
     renderHistoryList();
     renderSummary(record);
+    showToast('✓ Тренировка сохранена в историю');
   },
 });
 
 function init() {
+  bindTactileFeedback();
   bindNavigation();
   bindBleControls();
   bindWorkoutControls();
@@ -87,6 +100,67 @@ function init() {
       audio.reacquireWakeLockIfNeeded();
     }
   });
+}
+
+/**
+ * Гарантированный визуальный + звуковой отклик на любое касание кнопки в iOS Bluefy.
+ */
+function bindTactileFeedback() {
+  const selector = '.btn, .seg-btn, .nav-btn, .ble-pill';
+
+  const triggerPress = (e) => {
+    const el = e.target.closest(selector);
+    if (!el || el.disabled || el.classList.contains('is-loading')) return;
+
+    el.classList.add('is-pressed');
+    clearTimeout(el._pressTimer);
+    el._pressTimer = setTimeout(() => {
+      el.classList.remove('is-pressed');
+    }, 160);
+
+    audio.unlockSync();
+    audio.playTapTick();
+  };
+
+  if ('PointerEvent' in window) {
+    document.addEventListener('pointerdown', triggerPress, { passive: true });
+  } else {
+    document.addEventListener('touchstart', triggerPress, { passive: true });
+  }
+}
+
+function showToast(text) {
+  const el = $('appToast');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove('show');
+  }, 1850);
+}
+
+function popElement(id) {
+  const el = $(id);
+  if (!el) return;
+  el.classList.remove('val-pop');
+  // Принудительный reflow для перезапуска CSS-перехода при быстрых нажатиях + / -
+  void el.offsetWidth;
+  el.classList.add('val-pop');
+  clearTimeout(el._popTimer);
+  el._popTimer = setTimeout(() => {
+    el.classList.remove('val-pop');
+  }, 180);
+}
+
+function pulseHeartIcon() {
+  const dot = $('heartBeatDot');
+  if (!dot) return;
+  dot.classList.add('beat');
+  clearTimeout(dot._beatTimer);
+  dot._beatTimer = setTimeout(() => {
+    dot.classList.remove('beat');
+  }, 180);
 }
 
 function buildIdleSnapshot() {
@@ -130,17 +204,32 @@ function bindNavigation() {
 }
 
 function bindBleControls() {
+  $('bleStatusPill').addEventListener('click', () => {
+    const workoutTab = $('tab-workout');
+    if (!workoutTab.classList.contains('active')) {
+      document.querySelector('[data-tab="tab-workout"]')?.click();
+    }
+    $('bleCard').classList.toggle('hidden');
+  });
+
   $('btnConnectBle').addEventListener('click', async () => {
-    // Синхронная разблокировка аудио без await, чтобы не потерять user-gesture для requestDevice() в Bluefy!
     audio.unlockSync();
     $('bleErrorBox').classList.add('hidden');
+    const btn = $('btnConnectBle');
+    btn.classList.add('is-loading');
     const broad = $('chkBroadBle').checked;
     try {
       const info = await ble.connectBle(broad);
       saveLastBleInfo(info);
-      $('bleHintMsg').textContent = 'Сигнал пульса подключён. Можно начинать тренировку.';
+      $('bleHintMsg').textContent = 'Сигнал пульса подключён.';
+      showToast(`✓ Подключён: ${info.name}`);
+      setTimeout(() => {
+        $('bleCard').classList.add('hidden');
+      }, 500);
     } catch {
       // сообщение уже показано в onError
+    } finally {
+      btn.classList.remove('is-loading');
     }
   });
 
@@ -154,13 +243,18 @@ function bindBleControls() {
       age: profile.age,
       weightKg: profile.weightKg,
     });
-    $('bleHintMsg').textContent = 'Демо-режим: пульс реагирует на изменение наклона и скорости.';
+    $('bleHintMsg').textContent = 'Демо-режим активен (нажмите на статус сверху для отключения).';
+    showToast('✓ Включён симулятор Демо-пульса');
+    setTimeout(() => {
+      $('bleCard').classList.add('hidden');
+    }, 450);
   });
 
   $('btnDisconnectBle').addEventListener('click', () => {
     ble.disconnect();
     $('bleErrorBox').classList.add('hidden');
-    $('bleHintMsg').textContent = 'На Mi Band 10 включите: Настройки → Делиться пульсом.';
+    $('bleHintMsg').textContent = 'На Mi Band 10: Настройки → Делиться пульсом.';
+    showToast('Датчик отключён');
   });
 }
 
@@ -176,20 +270,23 @@ function updateBleStatusUI(state, msg) {
 
   const active = state === 'connected' || state === 'demo' || state === 'reconnecting';
   $('btnDisconnectBle').classList.toggle('hidden', !active);
+  if (state === 'disconnected' && !ble.manualDisconnect) {
+    $('bleCard').classList.remove('hidden');
+  }
 }
 
 function bindWorkoutControls() {
   $('modeFreeBtn').addEventListener('click', () => {
     selectedMode = 'free';
-    $('modeFreeBtn').classList.add('btn-primary');
-    $('modeProgramBtn').classList.remove('btn-primary');
+    $('modeFreeBtn').classList.add('active');
+    $('modeProgramBtn').classList.remove('active');
     $('selectedProgramBox').classList.add('hidden');
   });
 
   $('modeProgramBtn').addEventListener('click', () => {
     selectedMode = 'program';
-    $('modeProgramBtn').classList.add('btn-primary');
-    $('modeFreeBtn').classList.remove('btn-primary');
+    $('modeProgramBtn').classList.add('active');
+    $('modeFreeBtn').classList.remove('active');
     $('selectedProgramBox').classList.remove('hidden');
     updateSelectedProgramUI();
   });
@@ -197,6 +294,7 @@ function bindWorkoutControls() {
   $('btnStartWorkout').addEventListener('click', async () => {
     await audio.unlockAndKeepAwake(profile.keepScreenAwake, { warmupSpeech: true });
     $('summaryCard').classList.add('hidden');
+    $('bleCard').classList.add('hidden');
 
     const program = selectedMode === 'program'
       ? programs.find((p) => p.id === selectedProgramId) || programs[0]
@@ -209,37 +307,54 @@ function bindWorkoutControls() {
       startSpeed: profile.freeStartSpeed,
     });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    showToast('▶ Тренировка запущена');
   });
 
   $('btnPauseWorkout').addEventListener('click', () => {
     if (engine.status === 'running') {
       engine.pause();
       $('btnPauseWorkout').textContent = 'Продолжить';
+      showToast('⏸ Пауза');
     } else if (engine.status === 'paused') {
       engine.resume();
       $('btnPauseWorkout').textContent = 'Пауза';
+      showToast('▶ Продолжаем');
     }
   });
 
   $('btnStopWorkout').addEventListener('click', async () => {
-    await engine.stopAndFinish();
+    const btn = $('btnStopWorkout');
+    btn.classList.add('is-loading');
+    try {
+      await engine.stopAndFinish();
+    } finally {
+      btn.classList.remove('is-loading');
+    }
   });
 
   $('btnIncMinus').addEventListener('click', () => {
     engine.adjustLoad({ inclineDelta: -profile.inclineStep });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    popElement('inclineValue');
+    showToast(`Наклон: ${engine.incline.toFixed(1)}%`);
   });
   $('btnIncPlus').addEventListener('click', () => {
     engine.adjustLoad({ inclineDelta: profile.inclineStep });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    popElement('inclineValue');
+    showToast(`Наклон: ${engine.incline.toFixed(1)}%`);
   });
   $('btnSpdMinus').addEventListener('click', () => {
     engine.adjustLoad({ speedDelta: -profile.speedStep });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    popElement('speedValue');
+    showToast(`Скорость: ${engine.speed.toFixed(1)} км/ч`);
   });
   $('btnSpdPlus').addEventListener('click', () => {
     engine.adjustLoad({ speedDelta: profile.speedStep });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    popElement('speedValue');
+    showToast(`Скорость: ${engine.speed.toFixed(1)} км/ч`);
   });
 
   $('btnApplyCoach').addEventListener('click', () => {
@@ -250,11 +365,23 @@ function bindWorkoutControls() {
       fromCoach: true,
     });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    popElement('inclineValue');
+    popElement('speedValue');
+    showToast(`✓ Принято: ${engine.incline}% • ${engine.speed} км/ч`);
   });
 
-  $('btnFeedbackEasy').addEventListener('click', () => engine.sendQuickFeedback('easy'));
-  $('btnFeedbackHard').addEventListener('click', () => engine.sendQuickFeedback('hard'));
-  $('btnFeedbackAsk').addEventListener('click', () => engine.sendQuickFeedback('ask'));
+  const bindFeedback = (id, kind, label) => {
+    $(id).addEventListener('click', () => {
+      const btn = $(id);
+      activeFeedbackBtn = btn;
+      btn.classList.add('is-loading');
+      showToast(`⏳ ${label} — запрос к тренеру…`);
+      engine.sendQuickFeedback(kind);
+    });
+  };
+  bindFeedback('btnFeedbackEasy', 'easy', 'Легко');
+  bindFeedback('btnFeedbackHard', 'hard', 'Тяжело');
+  bindFeedback('btnFeedbackAsk', 'ask', 'Анализ пульса');
 
   $('btnCloseSummary').addEventListener('click', () => {
     $('summaryCard').classList.add('hidden');
@@ -274,14 +401,17 @@ function renderWorkoutTick(s) {
   $('btnFeedbackHard').disabled = s.status !== 'running';
   $('btnFeedbackAsk').disabled = s.status !== 'running';
 
+  // Подсветка кокпита по текущей зоне
+  $('hrHeroCard').dataset.zone = s.zoneInfo.color;
+
   // Пульс и зона
   $('hrValue').textContent = s.hr > 0 ? String(s.hr) : '--';
   const slope = s.hrStats?.slope30s || 0;
   if (s.hr > 0) {
-    const arrow = slope >= 1.5 ? '↗ растёт' : slope <= -1.5 ? '↘ снижается' : '→ стабильно';
+    const arrow = slope >= 1.5 ? '↗ растёт' : slope <= -1.5 ? '↘ снижается' : '→ ровно';
     $('hrSlope').textContent = `Тренд 30с: ${slope > 0 ? '+' : ''}${slope} (${arrow})`;
   } else {
-    $('hrSlope').textContent = 'Ожидание пульса';
+    $('hrSlope').textContent = 'Ожидание сигнала ЧСС';
   }
 
   const badge = $('zoneBadge');
@@ -292,7 +422,6 @@ function renderWorkoutTick(s) {
   $('zoneRangeLabel').textContent = `FatMax: ${s.zones.zoneMin}–${s.zones.zoneMax}`;
   $('zoneHighLabel').textContent = String(s.zones.highLimit);
 
-  // Позиция указателя на шкале (примерно от warmMin-15 до highLimit+15)
   const scaleMin = s.zones.warmMin - 15;
   const scaleMax = s.zones.highLimit + 15;
   const pct = s.hr > 0
@@ -320,8 +449,8 @@ function renderWorkoutTick(s) {
       : 0;
     $('stepProgressFill').style.width = `${doneRatio}%`;
     $('nextStepPreview').textContent = s.nextStep
-      ? `Далее: ${s.nextStep.label} — ${s.nextStep.durationMin} мин (наклон ${s.nextStep.incline}%, скор ${s.nextStep.speed})`
-      : 'Это финальный шаг программы';
+      ? `Далее: ${s.nextStep.label} — ${s.nextStep.durationMin} мин (${s.nextStep.incline}% / ${s.nextStep.speed})`
+      : 'Финальный шаг программы';
   }
 
   // Нагрузка Impulse и метрики
@@ -340,13 +469,15 @@ function renderWorkoutTick(s) {
 function renderCoachAdvice(advice) {
   latestCoachAdvice = advice;
   const card = $('coachCard');
-  card.className = `card coach-card ${advice.action}`;
+  card.className = `card coach-card ${advice.action} coach-flash`;
+  setTimeout(() => card.classList.remove('coach-flash'), 650);
+
   $('coachVoiceText').textContent = advice.voice_text;
   $('coachTimestamp').textContent = advice.timestamp;
 
   const srcText = advice.source?.startsWith('offline')
-    ? 'Оффлайн-режим тренера'
-    : `Модель: ${advice.source}`;
+    ? 'Оффлайн-тренер'
+    : `${advice.source}`;
   $('coachMeta').textContent = `${advice.coach_note} • ${srcText}`;
 
   const needsApply =
@@ -395,11 +526,13 @@ function renderProgramsList() {
         <strong>${escapeHtml(prog.name)}</strong>
         <span class="muted-note">${totalMin} мин</span>
       </div>
-      <div class="muted-note" style="margin: 4px 0 8px;">
+      <div class="muted-note" style="margin: 4px 0 10px;">
         ${escapeHtml(prog.description || stepsPreview)}${prog.steps.length > 4 && !prog.description ? ' …' : ''}
       </div>
       <div class="row wrap">
-        <button class="btn btn-sm btn-primary" data-act="select">${prog.id === selectedProgramId ? 'Выбрана' : 'Выбрать'}</button>
+        <button class="btn btn-sm ${prog.id === selectedProgramId ? 'btn-success' : 'btn-primary'}" data-act="select">
+          ${prog.id === selectedProgramId ? '✓ Выбрана' : 'Выбрать'}
+        </button>
         ${prog.isBuiltin ? '' : '<button class="btn btn-sm btn-danger" data-act="delete">Удалить</button>'}
       </div>
     `;
@@ -407,11 +540,12 @@ function renderProgramsList() {
     el.querySelector('[data-act="select"]').addEventListener('click', () => {
       selectedProgramId = prog.id;
       selectedMode = 'program';
-      $('modeProgramBtn').classList.add('btn-primary');
-      $('modeFreeBtn').classList.remove('btn-primary');
+      $('modeProgramBtn').classList.add('active');
+      $('modeFreeBtn').classList.remove('active');
       $('selectedProgramBox').classList.remove('hidden');
       updateSelectedProgramUI();
       renderProgramsList();
+      showToast(`✓ Выбрана: ${prog.name}`);
     });
 
     const delBtn = el.querySelector('[data-act="delete"]');
@@ -422,6 +556,7 @@ function renderProgramsList() {
         if (selectedProgramId === prog.id) selectedProgramId = programs[0]?.id || null;
         renderProgramsList();
         updateSelectedProgramUI();
+        showToast('Программа удалена');
       });
     }
 
@@ -444,6 +579,7 @@ function bindProgramBuilder() {
       builderSteps.push({ label: `Фаза Б (круг ${i})`, durationMin: bMin, incline: bInc, speed: bSpd });
     }
     renderBuilderSteps();
+    showToast(`+ Добавлено шагов: ${repeats * 2}`);
   });
 
   $('btnAddSingleStep').addEventListener('click', () => {
@@ -454,16 +590,18 @@ function bindProgramBuilder() {
     builderSteps.push({ label, durationMin, incline, speed });
     $('stepInputLabel').value = '';
     renderBuilderSteps();
+    showToast(`+ Шаг «${label}» добавлен`);
   });
 
   $('btnClearBuilder').addEventListener('click', () => {
     builderSteps = [];
     renderBuilderSteps();
+    showToast('Шаги очищены');
   });
 
   $('btnSaveProgram').addEventListener('click', () => {
     if (builderSteps.length === 0) {
-      alert('Добавьте хотя бы один шаг в программу.');
+      showToast('Добавьте хотя бы один шаг');
       return;
     }
     const name = ($('builderName').value || '').trim() || `Моя программа (${programs.length + 1})`;
@@ -471,7 +609,7 @@ function bindProgramBuilder() {
     const newProg = {
       id: `custom_${Date.now()}`,
       name,
-      description: `${builderSteps.length} шагов, общая длительность ${totalMin} мин.`,
+      description: `${builderSteps.length} шагов • ${totalMin} мин.`,
       isBuiltin: false,
       steps: [...builderSteps],
     };
@@ -483,6 +621,7 @@ function bindProgramBuilder() {
     renderBuilderSteps();
     renderProgramsList();
     updateSelectedProgramUI();
+    showToast(`✓ Программа «${name}» сохранена`);
   });
 }
 
@@ -492,7 +631,7 @@ function renderBuilderSteps() {
   list.innerHTML = '';
 
   if (builderSteps.length === 0) {
-    list.innerHTML = '<div class="muted-note">Пока нет шагов. Добавьте цикл или одиночный шаг выше.</div>';
+    list.innerHTML = '<div class="muted-note">Добавьте цикл или одиночный шаг выше.</div>';
     return;
   }
 
@@ -502,7 +641,7 @@ function renderBuilderSteps() {
     row.innerHTML = `
       <div>
         <strong>${idx + 1}. ${escapeHtml(step.label)}</strong>
-        <div class="muted-note">${step.durationMin} мин • Наклон ${step.incline}% • Скорость ${step.speed} км/ч</div>
+        <div class="muted-note">${step.durationMin} мин • Наклон ${step.incline}% • ${step.speed} км/ч</div>
       </div>
       <button class="btn btn-sm btn-danger">✕</button>
     `;
@@ -521,6 +660,7 @@ function bindHistoryControls() {
       history = [];
       clearHistory();
       renderHistoryList();
+      showToast('История очищена');
     }
   });
 }
@@ -548,7 +688,7 @@ function renderHistoryList() {
         <span class="muted-note">${dt}</span>
       </div>
       <div class="muted-note" style="margin: 6px 0;">
-        ${item.duration_min} мин • Ср. пульс ${item.avg_hr} (макс ${item.max_hr}) • В зоне ${item.zone_pct}% • ${item.total_kcal} ккал (${item.fat_grams} г жира)
+        ${item.duration_min} мин • Ср. ЧСС ${item.avg_hr} (макс ${item.max_hr}) • FatMax ${item.zone_pct}% • ${item.total_kcal} ккал (${item.fat_grams} г жира)
       </div>
       ${item.aiSummary?.analysis ? `<div style="font-size: 13px;">${escapeHtml(item.aiSummary.analysis)}</div>` : ''}
     `;
@@ -578,7 +718,7 @@ function populateSettingsForm() {
   $('voiceRateVal').textContent = String(profile.voiceRate);
 
   $('inpApiKey').value = apiConfig.apiKey || '';
-  $('selPrimaryModel').value = apiConfig.primaryModel || 'gemini-3.8-flash';
+  $('selPrimaryModel').value = apiConfig.primaryModel || 'gemini-4-hydrogen';
   $('selCoachStyle').value = apiConfig.coachStyle || 'balanced';
   $('inpPeriodicSec').value = apiConfig.periodicIntervalSec || 240;
 
@@ -595,7 +735,7 @@ function updateKarvonenPreview() {
   };
   const z = computeHeartRateZones(draft);
   $('karvonenPreview').textContent =
-    `ЧСС макс: ${z.hrMax} • Целевая зона FatMax (60–70% резерва): ${z.zoneMin}–${z.zoneMax} уд/мин (перегрузка > ${z.highLimit})`;
+    `ЧСС макс: ${z.hrMax} • FatMax (60–70%): ${z.zoneMin}–${z.zoneMax} уд/мин (перегруз > ${z.highLimit})`;
 }
 
 function bindSettingsControls() {
@@ -619,6 +759,7 @@ function bindSettingsControls() {
     });
     const statusEl = $('voiceTestStatus');
     statusEl.textContent = 'Запуск звука и речи...';
+    showToast('🔊 Проверка голоса…');
     audio.speak('Голос тренера настроен. Пульс в зоне жиросжигания, держим темп.', {
       cue: 'step',
       immediate: true,
@@ -629,16 +770,21 @@ function bindSettingsControls() {
   });
 
   $('btnTestApi').addEventListener('click', async () => {
+    const btn = $('btnTestApi');
     const out = $('apiTestResult');
-    out.textContent = 'Проверка подключения к Google AI Studio...';
+    btn.classList.add('is-loading');
+    out.textContent = 'Запрос к Google AI Studio...';
     out.style.color = '#94a3b8';
     try {
       const reply = await coach.testConnection($('inpApiKey').value, $('selPrimaryModel').value);
-      out.textContent = `Успешно: ${reply}`;
-      out.style.color = '#86efac';
+      out.textContent = `✓ ${reply}`;
+      out.style.color = '#6ee7b7';
+      showToast('✓ Связь с Gemini установлена');
     } catch (err) {
-      out.textContent = `Ошибка: ${err?.message || err}`;
+      out.textContent = `✕ ${err?.message || err}`;
       out.style.color = '#fca5a5';
+    } finally {
+      btn.classList.remove('is-loading');
     }
   });
 
@@ -684,10 +830,11 @@ function bindSettingsControls() {
       engine.resetState();
       renderWorkoutTick(buildIdleSnapshot());
     }
-    $('settingsSavedMsg').textContent = 'Настройки сохранены.';
+    showToast('✓ Настройки сохранены');
+    $('settingsSavedMsg').textContent = '✓ Настройки сохранены';
     setTimeout(() => {
       $('settingsSavedMsg').textContent = '';
-    }, 3000);
+    }, 2500);
   });
 }
 

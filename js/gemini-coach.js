@@ -6,6 +6,14 @@
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 
+// Цепочка бесплатных моделей (Free Tier): если выбранная временно вернула 503/429, пробуем следующую
+const FREE_TIER_CASCADE = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+];
+
 const COACH_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -59,30 +67,47 @@ export class GeminiCoachClient {
   }
 
   /**
-   * Проверка ключа прямо из экрана настроек.
+   * Проверка ключа прямо из экрана настроек (с авто-резервом при 503 перегрузке серверов).
    */
-  async testConnection(apiKey, model = 'gemini-3.8-flash') {
+  async testConnection(apiKey, model = 'gemini-4-hydrogen') {
     const trimmed = (apiKey || '').trim();
     if (!trimmed) {
       throw new Error('Введите API-ключ Google AI Studio.');
     }
 
-    const payload = {
-      model,
-      system_instruction: 'Отвечай кратко на русском.',
-      input: 'Скажи ровно: «Связь с тренером Gemini установлена».',
-      generation_config: {
-        thinking_level: 'low',
-        max_output_tokens: 300,
-      },
-    };
+    const candidates = buildModelChain(model);
+    let firstErr = null;
 
-    const raw = await this._postInteraction(trimmed, payload, 12000);
-    const text = extractInteractionText(raw);
-    if (!text) {
-      throw new Error('API ответил без текстового результата.');
+    for (const candidate of candidates) {
+      const payload = {
+        model: candidate,
+        system_instruction: 'Отвечай кратко на русском.',
+        input: 'Скажи ровно: «Связь с тренером Gemini установлена».',
+        generation_config: {
+          thinking_level: 'low',
+          max_output_tokens: 300,
+        },
+      };
+
+      try {
+        const raw = await this._postInteraction(trimmed, payload, 12000);
+        const text = extractInteractionText(raw);
+        if (!text) {
+          throw new Error('API ответил без текстового результата.');
+        }
+        if (candidate !== model) {
+          return `${text.trim()} (${model} перегружена 503 → ответила резервная ${candidate})`;
+        }
+        return `${text.trim()} (модель: ${candidate})`;
+      } catch (err) {
+        if (!firstErr) firstErr = err;
+        if (!isRetriableModelError(err)) {
+          throw err;
+        }
+      }
     }
-    return text.trim();
+
+    throw firstErr || new Error('Все бесплатные модели временно перегружены (503).');
   }
 
   /**
@@ -106,32 +131,31 @@ export class GeminiCoachClient {
     try {
       const systemInstruction = buildCoachSystemPrompt(config.coachStyle);
       const userPayload = JSON.stringify(context);
+      const primary = config.primaryModel || 'gemini-4-hydrogen';
+      const candidates = buildModelChain(primary, config.fallbackModel);
 
-      const primary = config.primaryModel || 'gemini-3.8-flash';
-      const fallback = config.fallbackModel || 'gemini-3.5-flash-lite';
-
-      try {
-        const result = await this._callStructured(apiKey, primary, systemInstruction, userPayload, COACH_RESPONSE_SCHEMA);
-        this.callCount += 1;
-        this.lastModelUsed = primary;
-        this.lastError = null;
-        return { ...normalizeAdvice(result, context), source: primary };
-      } catch (err) {
-        const msg = String(err?.message || err);
-        const shouldFallback =
-          fallback &&
-          fallback !== primary &&
-          (msg.includes('429') || msg.includes('503') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('таймаут'));
-
-        if (shouldFallback) {
-          const result = await this._callStructured(apiKey, fallback, systemInstruction, userPayload, COACH_RESPONSE_SCHEMA);
+      let lastErr = null;
+      for (const candidate of candidates) {
+        try {
+          const result = await this._callStructured(
+            apiKey,
+            candidate,
+            systemInstruction,
+            userPayload,
+            COACH_RESPONSE_SCHEMA
+          );
           this.callCount += 1;
-          this.lastModelUsed = fallback;
+          this.lastModelUsed = candidate;
           this.lastError = null;
-          return { ...normalizeAdvice(result, context), source: fallback };
+          return { ...normalizeAdvice(result, context), source: candidate };
+        } catch (err) {
+          lastErr = err;
+          if (!isRetriableModelError(err)) {
+            break;
+          }
         }
-        throw err;
       }
+      throw lastErr || new Error('Не удалось получить ответ от моделей Gemini');
     } catch (err) {
       this.lastError = err?.message || String(err);
       console.warn('[GeminiCoach] Фоллбэк на оффлайн-тренера:', this.lastError);
@@ -157,20 +181,23 @@ export class GeminiCoachClient {
 
     const systemInstruction =
       'Ты спортивный физиолог. Дай краткий, точный разбор тренировки по жиросжиганию на беговой дорожке на русском языке (без воды, с цифрами).';
-    const model = config.primaryModel || 'gemini-3.8-flash';
+    const candidates = buildModelChain(config.primaryModel || 'gemini-4-hydrogen', config.fallbackModel);
 
-    try {
-      const parsed = await this._callStructured(
-        apiKey,
-        model,
-        systemInstruction,
-        JSON.stringify(summaryContext),
-        SUMMARY_RESPONSE_SCHEMA
-      );
-      return { ...parsed, source: model };
-    } catch {
-      return buildOfflineSummary(summaryContext);
+    for (const candidate of candidates) {
+      try {
+        const parsed = await this._callStructured(
+          apiKey,
+          candidate,
+          systemInstruction,
+          JSON.stringify(summaryContext),
+          SUMMARY_RESPONSE_SCHEMA
+        );
+        return { ...parsed, source: candidate };
+      } catch (err) {
+        if (!isRetriableModelError(err)) break;
+      }
     }
+    return buildOfflineSummary(summaryContext);
   }
 
   async _callStructured(apiKey, model, systemInstruction, inputText, schema) {
@@ -237,6 +264,25 @@ export class GeminiCoachClient {
       clearTimeout(timer);
     }
   }
+}
+
+function buildModelChain(primary, secondary = null) {
+  const ordered = [primary, secondary, ...FREE_TIER_CASCADE].filter(Boolean);
+  return [...new Set(ordered)];
+}
+
+function isRetriableModelError(err) {
+  const msg = String(err?.message || err);
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('500') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('Таймаут')
+  );
 }
 
 function buildCoachSystemPrompt(coachStyle = 'balanced') {

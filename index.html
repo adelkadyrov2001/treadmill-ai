@@ -6,39 +6,47 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Impulse FatBurn AI — Тренер пульса</title>
-  <link rel="stylesheet" href="css/styles.css?v=2" />
+  <link rel="stylesheet" href="css/styles.css?v=4" />
 </head>
-<body>
+<body ontouchstart="">
+  <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
+
   <header class="app-header">
-    <div class="brand-title">Impulse FatBurn AI <span style="font-size: 11px; color: var(--muted); font-weight: 500;">v1.1</span></div>
-    <div id="bleStatusPill" class="ble-pill">Датчик не подключён</div>
+    <div class="brand-title">
+      <span>Impulse FatBurn</span>
+      <span class="version-tag">v1.3</span>
+    </div>
+    <button id="bleStatusPill" type="button" class="ble-pill" title="Нажмите для настройки датчика">
+      Датчик не подключён
+    </button>
   </header>
 
   <main class="container">
     <!-- ВКЛАДКА 1: ТРЕНИРОВКА -->
     <section id="tab-workout" class="tab-panel active">
-      <!-- Подключение браслета -->
-      <div class="card">
+      <!-- Компактная сворачиваемая панель подключения датчика -->
+      <div id="bleCard" class="card">
         <div class="row wrap">
-          <button id="btnConnectBle" class="btn btn-primary" style="flex: 1 1 180px;">Подключить Mi Band 10</button>
-          <button id="btnToggleDemo" class="btn" style="flex: 1 1 130px;">Демо-пульс</button>
-          <button id="btnDisconnectBle" class="btn btn-sm hidden">Отключить</button>
+          <button id="btnConnectBle" class="btn btn-primary" style="flex: 1 1 175px;">Подключить Mi Band 10</button>
+          <button id="btnToggleDemo" class="btn" style="flex: 1 1 120px;">Демо-пульс</button>
+          <button id="btnDisconnectBle" class="btn btn-sm btn-danger hidden">Отключить</button>
         </div>
         <label class="checkbox-row" style="margin-top: 6px;">
           <input type="checkbox" id="chkBroadBle" />
-          <span class="muted-note">Расширенный поиск Bluetooth (если Mi Band 10 не виден сразу)</span>
+          <span class="muted-note">Расширенный поиск Bluetooth</span>
         </label>
-        <div id="bleHintMsg" class="muted-note">На Mi Band 10 включите: Настройки → Делиться пульсом.</div>
-        <div id="bleErrorBox" class="status-banner hidden" style="margin-top: 8px; border-color: rgba(239, 68, 68, 0.6); color: #fca5a5;"></div>
+        <div id="bleHintMsg" class="muted-note">На Mi Band 10: Настройки → Делиться пульсом.</div>
+        <div id="bleErrorBox" class="status-banner hidden" style="margin-top: 8px; border-color: rgba(239, 68, 68, 0.55); color: #fca5a5;"></div>
       </div>
 
-      <!-- Главное табло пульса -->
-      <div class="card hr-hero">
+      <!-- Единый кокпит пульса и живых показателей -->
+      <div id="hrHeroCard" class="card hr-hero" data-zone="muted">
         <div class="hr-value-row">
+          <span id="heartBeatDot" class="heart-dot">♥</span>
           <span id="hrValue" class="hr-bpm">--</span>
           <span class="hr-unit">уд/мин</span>
         </div>
-        <div id="hrSlope" class="muted-note" style="margin-top: 4px;">Ожидание пульса</div>
+        <div id="hrSlope" class="muted-note" style="margin-top: 3px;">Ожидание пульса</div>
         <div id="zoneBadge" class="zone-badge">Зона не определена</div>
 
         <div class="zone-bar-wrap">
@@ -47,32 +55,38 @@
           </div>
           <div class="zone-bar-labels">
             <span id="zoneLowLabel">Мин</span>
-            <span id="zoneRangeLabel">Жиросжигание: 135–147</span>
+            <span id="zoneRangeLabel">FatMax: 135–147</span>
             <span id="zoneHighLabel">Макс</span>
           </div>
         </div>
 
-        <div id="stabilizationBadge" class="muted-note hidden" style="margin-top: 8px; color: #7dd3fc;">
-          Окно стабилизации ЧСС: 90с
-        </div>
-      </div>
-
-      <!-- Выбор режима и старт/стоп -->
-      <div class="card">
-        <div id="modeSelectorBox">
-          <div class="grid-2" style="margin-bottom: 10px;">
-            <button id="modeFreeBtn" class="btn btn-primary">Свободный FatMax</button>
-            <button id="modeProgramBtn" class="btn">По программе</button>
-          </div>
-          <div id="selectedProgramBox" class="muted-note hidden" style="margin-bottom: 10px;">
-            Программа: <strong id="activeProgramLabel">—</strong>
-          </div>
+        <div id="stabilizationBadge" class="muted-note hidden" style="margin-top: 7px; color: #7dd3fc;">
+          Адаптация ЧСС: 90с
         </div>
 
-        <div class="row">
-          <button id="btnStartWorkout" class="btn btn-success btn-lg">Начать тренировку</button>
-          <button id="btnPauseWorkout" class="btn btn-warning btn-lg hidden">Пауза</button>
-          <button id="btnStopWorkout" class="btn btn-danger btn-lg hidden">Завершить</button>
+        <!-- Лаконичная лента ключевых метрик прямо в кокпите -->
+        <div class="hero-stats-strip">
+          <div class="stat-cell">
+            <div id="elapsedTime" class="stat-val">00:00</div>
+            <div class="stat-lbl">Время</div>
+          </div>
+          <div class="stat-cell">
+            <div id="zonePct" class="stat-val">0%</div>
+            <div class="stat-lbl">В FatMax</div>
+          </div>
+          <div class="stat-cell">
+            <div id="totalKcal" class="stat-val">0</div>
+            <div class="stat-lbl">Ккал</div>
+          </div>
+          <div class="stat-cell">
+            <div id="fatGrams" class="stat-val">0.0 г</div>
+            <div class="stat-lbl">Жиры</div>
+          </div>
+        </div>
+        <div class="hero-sub-meta">
+          <span>Мощность: <strong id="kcalPerHour">0</strong> ккал/ч</span>
+          <span>•</span>
+          <span>ИИ-подсказки: <strong id="aiCallCount">0</strong></span>
         </div>
       </div>
 
@@ -80,8 +94,8 @@
       <div id="stepBanner" class="card step-banner hidden">
         <div class="row-between">
           <div>
-            <div class="card-title" style="margin-bottom: 2px;">Текущий шаг (<span id="stepCounter">1/1</span>)</div>
-            <div id="stepLabel" style="font-size: 18px; font-weight: 700;">—</div>
+            <div class="card-title" style="margin-bottom: 2px;">Шаг <span id="stepCounter">1/1</span></div>
+            <div id="stepLabel" style="font-size: 17px; font-weight: 700;">—</div>
           </div>
           <div id="stepRemaining" class="step-timer">00:00</div>
         </div>
@@ -95,12 +109,15 @@
       <div id="coachCard" class="card coach-card">
         <div class="row-between">
           <div class="card-title" style="margin: 0;">ИИ-Тренер Gemini</div>
-          <span id="coachTimestamp" class="muted-note">—</span>
+          <div class="row" style="gap: 6px;">
+            <span id="coachThinkingBadge" class="ai-thinking-badge hidden">● Думаю…</span>
+            <span id="coachTimestamp" class="muted-note">—</span>
+          </div>
         </div>
         <div id="coachVoiceText" class="coach-voice-text">
           Подключите браслет и нажмите «Начать тренировку» — тренер проведёт вас в зоне жиросжигания.
         </div>
-        <div id="coachMeta" class="coach-meta">Готов к работе</div>
+        <div id="coachMeta" class="coach-meta">Готов к старту</div>
 
         <button id="btnApplyCoach" class="btn btn-primary btn-lg hidden" style="margin-top: 10px;">
           Я поставил на дорожке
@@ -115,72 +132,61 @@
 
       <!-- Управление параметрами дорожки Impulse -->
       <div class="card">
-        <div class="card-title">Текущие значения на дорожке Impulse</div>
+        <div class="card-title">Параметры на консоли Impulse</div>
         <div class="impulse-grid">
           <div class="impulse-box">
-            <div class="muted-note">Наклон (%)</div>
-            <div id="inclineValue" class="impulse-val">4.0%</div>
+            <div class="muted-note">Наклон</div>
+            <div><span id="inclineValue" class="impulse-val">4.0%</span></div>
             <div class="impulse-btns">
-              <button id="btnIncMinus" class="btn">−</button>
-              <button id="btnIncPlus" class="btn">+</button>
+              <button id="btnIncMinus" class="btn" aria-label="Уменьшить наклон">−</button>
+              <button id="btnIncPlus" class="btn" aria-label="Увеличить наклон">+</button>
             </div>
           </div>
           <div class="impulse-box">
             <div class="muted-note">Скорость (км/ч)</div>
-            <div id="speedValue" class="impulse-val">4.0</div>
+            <div><span id="speedValue" class="impulse-val">4.0</span></div>
             <div class="impulse-btns">
-              <button id="btnSpdMinus" class="btn">−</button>
-              <button id="btnSpdPlus" class="btn">+</button>
+              <button id="btnSpdMinus" class="btn" aria-label="Уменьшить скорость">−</button>
+              <button id="btnSpdPlus" class="btn" aria-label="Увеличить скорость">+</button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Метрики тренировки -->
+      <!-- Управление режимом и запуском -->
       <div class="card">
-        <div class="metrics-grid">
-          <div class="metric-box">
-            <div id="elapsedTime" class="metric-val">00:00</div>
-            <div class="metric-lbl">Время</div>
+        <div id="modeSelectorBox">
+          <div class="seg-control">
+            <button id="modeFreeBtn" type="button" class="seg-btn active">Свободный FatMax</button>
+            <button id="modeProgramBtn" type="button" class="seg-btn">По программе</button>
           </div>
-          <div class="metric-box">
-            <div id="totalKcal" class="metric-val">0</div>
-            <div class="metric-lbl">Ккал (ACSM)</div>
+          <div id="selectedProgramBox" class="muted-note hidden" style="margin-bottom: 10px; text-align: center;">
+            Выбрана: <strong id="activeProgramLabel" style="color: var(--text);">—</strong>
           </div>
-          <div class="metric-box">
-            <div id="fatGrams" class="metric-val">0.0 г</div>
-            <div class="metric-lbl">Жира сожжено</div>
-          </div>
-          <div class="metric-box">
-            <div id="kcalPerHour" class="metric-val">0</div>
-            <div class="metric-lbl">Ккал / час</div>
-          </div>
-          <div class="metric-box">
-            <div id="zonePct" class="metric-val">0%</div>
-            <div class="metric-lbl">В зоне FatMax</div>
-          </div>
-          <div class="metric-box">
-            <div id="aiCallCount" class="metric-val">0</div>
-            <div class="metric-lbl">Запросы ИИ</div>
-          </div>
+        </div>
+
+        <div class="row">
+          <button id="btnStartWorkout" class="btn btn-success btn-lg">Начать тренировку</button>
+          <button id="btnPauseWorkout" class="btn btn-warning btn-lg hidden">Пауза</button>
+          <button id="btnStopWorkout" class="btn btn-danger btn-lg hidden">Завершить</button>
         </div>
       </div>
 
       <!-- График пульса -->
       <div class="card">
-        <div class="card-title">График пульса и коридор жиросжигания</div>
+        <div class="card-title">Динамика пульса</div>
         <div class="chart-box">
           <canvas id="hrChartCanvas"></canvas>
         </div>
       </div>
 
       <!-- Итог завершённой тренировки -->
-      <div id="summaryCard" class="card hidden" style="border-color: var(--success);">
+      <div id="summaryCard" class="card hidden" style="border-color: rgba(16, 185, 129, 0.5);">
         <div class="row-between">
-          <div class="card-title" style="color: #86efac; margin: 0;">Итог тренировки</div>
+          <div class="card-title" style="color: #6ee7b7; margin: 0;">Итог тренировки</div>
           <button id="btnCloseSummary" class="btn btn-sm">Скрыть</button>
         </div>
-        <h3 id="summaryHeadline" style="margin: 8px 0 6px;">—</h3>
+        <h3 id="summaryHeadline" style="margin: 8px 0 6px; font-size: 18px;">—</h3>
         <p id="summaryAnalysis" style="margin: 0 0 8px; font-size: 14px;"></p>
         <p id="summaryTip" class="muted-note" style="margin: 0; color: #7dd3fc;"></p>
       </div>
@@ -189,22 +195,22 @@
     <!-- ВКЛАДКА 2: ПРОГРАММЫ -->
     <section id="tab-programs" class="tab-panel">
       <div class="card">
-        <div class="card-title">Выбор программы тренировки</div>
+        <div class="card-title">Готовые программы</div>
         <div id="programsList"></div>
       </div>
 
       <div class="card">
-        <div class="card-title">Конструктор программы для Impulse</div>
+        <div class="card-title">Конструктор программы Impulse</div>
         <div class="field">
           <label for="builderName">Название программы</label>
           <input id="builderName" type="text" placeholder="Например: Мои интервалы в гору" />
         </div>
 
         <div class="card" style="background: var(--surface-2); margin-bottom: 12px;">
-          <div class="card-title">Быстро добавить цикл чередования</div>
+          <div class="card-title">Цикл чередования (А + Б) × N</div>
           <div class="grid-2">
             <div class="field">
-              <label>Фаза А: мин</label>
+              <label>Фаза А (мин)</label>
               <input id="cycAMin" type="number" step="0.5" min="0.5" value="3" />
             </div>
             <div class="field">
@@ -214,7 +220,7 @@
           </div>
           <div class="grid-2">
             <div class="field">
-              <label>А: наклон % / скорость</label>
+              <label>А: наклон % / скор</label>
               <div class="row">
                 <input id="cycAInc" type="number" step="1" min="0" max="15" value="2" />
                 <input id="cycASpd" type="number" step="0.1" min="1" max="14" value="4.0" />
@@ -229,14 +235,14 @@
               </div>
             </div>
           </div>
-          <button id="btnAddCycle" class="btn btn-primary btn-sm" style="width: 100%;">+ Добавить цикл (А + Б) × N</button>
+          <button id="btnAddCycle" class="btn btn-primary btn-sm" style="width: 100%;">+ Добавить цикл</button>
         </div>
 
         <div class="card" style="background: var(--surface-2); margin-bottom: 12px;">
-          <div class="card-title">Добавить один шаг</div>
+          <div class="card-title">Одиночный шаг</div>
           <div class="field">
             <label for="stepInputLabel">Название шага</label>
-            <input id="stepInputLabel" type="text" placeholder="Например: Разминка или Заминка" />
+            <input id="stepInputLabel" type="text" placeholder="Разминка или Заминка" />
           </div>
           <div class="metrics-grid">
             <div class="field">
@@ -255,7 +261,7 @@
           <button id="btnAddSingleStep" class="btn btn-sm" style="width: 100%;">+ Добавить шаг</button>
         </div>
 
-        <div class="card-title">Шаги новой программы (<span id="builderStepsCount">0</span>)</div>
+        <div class="card-title">Шаги программы (<span id="builderStepsCount">0</span>)</div>
         <div id="builderStepsList"></div>
 
         <div class="row" style="margin-top: 10px;">
@@ -279,7 +285,7 @@
     <!-- ВКЛАДКА 4: НАСТРОЙКИ -->
     <section id="tab-settings" class="tab-panel">
       <div class="card">
-        <div class="card-title">Параметры тела и зона жиросжигания</div>
+        <div class="card-title">Параметры тела и зона FatMax</div>
         <div class="metrics-grid">
           <div class="field">
             <label for="inpAge">Возраст</label>
@@ -315,7 +321,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title">Настройки дорожки Impulse</div>
+        <div class="card-title">Дорожка Impulse</div>
         <div class="grid-2">
           <div class="field">
             <label for="inpIncStep">Шаг наклона (%)</label>
@@ -337,14 +343,14 @@
       </div>
 
       <div class="card">
-        <div class="card-title">Голос и экран в Bluefy</div>
+        <div class="card-title">Звук и экран в Bluefy</div>
         <label class="checkbox-row">
           <input type="checkbox" id="chkVoiceEnabled" />
-          <span>Голосовые подсказки тренера (русский TTS)</span>
+          <span>Голосовые подсказки тренера</span>
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="chkBeepEnabled" />
-          <span>Звуковые сигналы шагов и перегрузки</span>
+          <span>Звуковые сигналы и отклик кнопок</span>
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="chkKeepAwake" />
@@ -354,22 +360,24 @@
           <label for="inpVoiceRate">Скорость речи (<span id="voiceRateVal">1.0</span>x)</label>
           <input id="inpVoiceRate" type="range" min="0.85" max="1.25" step="0.05" />
         </div>
-        <button id="btnTestVoice" class="btn btn-sm" style="width: 100%;">Проверить голос и звук на iPhone</button>
+        <button id="btnTestVoice" class="btn btn-sm" style="width: 100%;">Проверить голос и звук</button>
         <div id="voiceTestStatus" class="muted-note" style="margin-top: 8px;"></div>
       </div>
 
       <div class="card">
-        <div class="card-title">ИИ-агент Gemini (Google AI Studio Free API)</div>
+        <div class="card-title">ИИ-агент Gemini (Google AI Studio Free)</div>
         <div class="field">
-          <label for="inpApiKey">API-ключ (хранится только на вашем устройстве)</label>
+          <label for="inpApiKey">API-ключ (хранится только на устройстве)</label>
           <input id="inpApiKey" type="password" placeholder="AQ... или AIza..." autocomplete="off" />
         </div>
         <div class="grid-2">
           <div class="field">
             <label for="selPrimaryModel">Основная модель</label>
             <select id="selPrimaryModel">
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Gemini 4 Free)</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Быстрая)</option>
+              <option value="gemini-3.6-flash">gemini-3.6-flash</option>
               <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
             </select>
           </div>
           <div class="field">
@@ -385,7 +393,7 @@
           <label for="inpPeriodicSec">Плановый совет каждые (сек)</label>
           <input id="inpPeriodicSec" type="number" min="120" max="480" step="30" />
         </div>
-        <button id="btnTestApi" class="btn btn-primary" style="width: 100%;">Проверить подключение к Gemini API</button>
+        <button id="btnTestApi" class="btn btn-primary" style="width: 100%;">Проверить подключение к Gemini</button>
         <div id="apiTestResult" class="muted-note" style="margin-top: 8px;"></div>
       </div>
 
@@ -396,23 +404,23 @@
 
   <nav class="bottom-nav">
     <button class="nav-btn active" data-tab="tab-workout">
-      <span class="nav-icon">❤️</span>
+      <svg class="nav-svg" viewBox="0 0 24 24"><path d="M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572" /></svg>
       <span>Тренировка</span>
     </button>
     <button class="nav-btn" data-tab="tab-programs">
-      <span class="nav-icon">📋</span>
+      <svg class="nav-svg" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M5 6v.01M5 12v.01M5 18v.01" /></svg>
       <span>Программы</span>
     </button>
     <button class="nav-btn" data-tab="tab-history">
-      <span class="nav-icon">📊</span>
+      <svg class="nav-svg" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 7v5l3 3" /></svg>
       <span>История</span>
     </button>
     <button class="nav-btn" data-tab="tab-settings">
-      <span class="nav-icon">⚙️</span>
+      <svg class="nav-svg" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
       <span>Настройки</span>
     </button>
   </nav>
 
-  <script type="module" src="js/app.js?v=2"></script>
+  <script type="module" src="js/app.js?v=4"></script>
 </body>
 </html>

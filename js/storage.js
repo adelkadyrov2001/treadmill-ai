@@ -34,10 +34,11 @@ export const DEFAULT_PROFILE = {
 
 export const DEFAULT_API_CONFIG = {
   apiKey: '',
-  primaryModel: 'gemini-3.8-flash',
+  primaryModel: 'gemini-4-hydrogen',
   fallbackModel: 'gemini-3.5-flash-lite',
   periodicIntervalSec: 240,
   coachStyle: 'balanced', // 'calm' | 'balanced' | 'energetic'
+  migratedToV12: true,
 };
 
 export const DEFAULT_PROGRAMS = [
@@ -122,7 +123,13 @@ export function saveProfile(profile) {
 
 export function loadApiConfig() {
   const saved = safeGet(STORAGE_KEYS.API_CONFIG, DEFAULT_API_CONFIG);
-  return { ...DEFAULT_API_CONFIG, ...saved };
+  const merged = { ...DEFAULT_API_CONFIG, ...saved };
+  if (!saved.migratedToV12) {
+    merged.primaryModel = 'gemini-4-hydrogen';
+    merged.migratedToV12 = true;
+    safeSet(STORAGE_KEYS.API_CONFIG, merged);
+  }
+  return merged;
 }
 
 export function saveApiConfig(config) {

@@ -174,6 +174,43 @@ export class AudioWakeManager {
   }
 
   /**
+   * Мягкий тактильный микро-щелчок при нажатии кнопок (в стиле колеса выбора iOS).
+   */
+  playTapTick() {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(10);
+      } catch {
+        // ignore
+      }
+    }
+    if (!this.beepEnabled || !this.audioCtx) return;
+    if (this.audioCtx.state === 'suspended') {
+      try {
+        this.audioCtx.resume();
+      } catch {
+        return;
+      }
+    }
+    try {
+      const now = this.audioCtx.currentTime;
+      const osc = this.audioCtx.createOscillator();
+      const gain = this.audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(950, now);
+      osc.frequency.exponentialRampToValueAtTime(320, now + 0.014);
+      gain.gain.setValueAtTime(0.065, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.016);
+      osc.connect(gain);
+      gain.connect(this.audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.018);
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
    * Короткий звуковой сигнал через Web Audio API (не зависит от сети и TTS).
    * @param {'step' | 'countdown' | 'alert' | 'up' | 'down'} type
    */

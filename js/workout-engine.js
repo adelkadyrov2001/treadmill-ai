@@ -12,16 +12,17 @@ import {
   computeTreadmillMetrics,
   estimateFatShareByHr,
   HeartRateFilter,
-} from './physiology.js?v=2';
+} from './physiology.js?v=4';
 
 export class WorkoutEngine {
-  constructor({ getProfile, getApiConfig, audio, coach, onTick, onCoachAdvice, onFinish }) {
+  constructor({ getProfile, getApiConfig, audio, coach, onTick, onCoachAdvice, onCoachLoading, onFinish }) {
     this.getProfile = getProfile;
     this.getApiConfig = getApiConfig;
     this.audio = audio;
     this.coach = coach;
     this.onTick = onTick;
     this.onCoachAdvice = onCoachAdvice;
+    this.onCoachLoading = onCoachLoading;
     this.onFinish = onFinish;
 
     this.hrFilter = new HeartRateFilter();
@@ -394,7 +395,13 @@ export class WorkoutEngine {
       },
     };
 
-    const advice = await this.coach.requestLiveAdvice(context);
+    this.onCoachLoading?.(true, event);
+    let advice = null;
+    try {
+      advice = await this.coach.requestLiveAdvice(context);
+    } finally {
+      this.onCoachLoading?.(false, event);
+    }
     if (!advice || this.status !== 'running') return;
 
     const enriched = {
