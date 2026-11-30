@@ -12,7 +12,7 @@ import {
   computeTreadmillMetrics,
   estimateFatShareByHr,
   HeartRateFilter,
-} from './physiology.js?v=4';
+} from './physiology.js?v=5';
 
 export class WorkoutEngine {
   constructor({ getProfile, getApiConfig, audio, coach, onTick, onCoachAdvice, onCoachLoading, onFinish }) {
@@ -372,6 +372,8 @@ export class WorkoutEngine {
     const context = {
       event,
       mode: this.mode,
+      session_context: profile.sessionContext || 'post_strength',
+      weight_kg: profile.weightKg || 108,
       elapsed_min: Math.round((this.elapsedSec / 60) * 10) / 10,
       hr_current: hrStats.current,
       hr_avg_60s: hrStats.avg60s,

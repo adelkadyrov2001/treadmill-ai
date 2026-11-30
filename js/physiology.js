@@ -24,14 +24,21 @@ export function computeHeartRateZones(profile) {
     ? clampNumber(Number(profile.zoneMax) || calcZoneMax, zoneMin + 6, hrMax - 5)
     : calcZoneMax;
 
+  const warmMin = profile.manualZoneOverride
+    ? Math.max(75, zoneMin - 10)
+    : Math.round(restingHr + 0.5 * hrr);
+  const highLimit = profile.manualZoneOverride
+    ? Math.min(hrMax - 5, zoneMax + 11)
+    : Math.round(restingHr + 0.8 * hrr);
+
   return {
     hrMax,
     hrr,
     zoneMin,
     zoneMax,
     targetMid: Math.round((zoneMin + zoneMax) / 2),
-    warmMin: Math.round(restingHr + 0.5 * hrr),
-    highLimit: Math.round(restingHr + 0.8 * hrr),
+    warmMin,
+    highLimit,
   };
 }
 

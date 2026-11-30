@@ -1,30 +1,39 @@
 /**
- * Точка входа UI, тактильного отклика и связывания модулей приложения (v1.3).
+ * Точка входа UI, тактильного отклика, анализатора PICOOC и персонального био-профиля (v2.0).
  */
 
-import { AudioWakeManager } from './audio-wake.js?v=4';
-import { BleHeartRateClient } from './ble-hr.js?v=4';
-import { drawHeartRateChart } from './chart.js?v=4';
-import { GeminiCoachClient } from './gemini-coach.js?v=4';
-import { computeHeartRateZones } from './physiology.js?v=4';
+import { AudioWakeManager } from './audio-wake.js?v=5';
+import { BleHeartRateClient } from './ble-hr.js?v=5';
+import { drawHeartRateChart } from './chart.js?v=5';
+import { GeminiCoachClient } from './gemini-coach.js?v=5';
+import { computeHeartRateZones } from './physiology.js?v=5';
 import {
+  compressImageToBase64,
+  computeBodyCompBreakdown,
+  drawWeightChart,
+} from './picooc.js?v=5';
+import {
+  addPicoocRecord,
   appendHistoryRecord,
   clearHistory,
+  deletePicoocRecord,
   loadApiConfig,
   loadHistory,
+  loadPicoocRecords,
   loadProfile,
   loadPrograms,
   saveApiConfig,
   saveLastBleInfo,
   saveProfile,
   savePrograms,
-} from './storage.js?v=4';
-import { WorkoutEngine } from './workout-engine.js?v=4';
+} from './storage.js?v=5';
+import { WorkoutEngine } from './workout-engine.js?v=5';
 
 let profile = loadProfile();
 let apiConfig = loadApiConfig();
 let programs = loadPrograms();
 let history = loadHistory();
+let picoocRecords = loadPicoocRecords();
 let selectedMode = 'free';
 let selectedProgramId = programs[0]?.id || null;
 let builderSteps = [];
@@ -37,7 +46,7 @@ const $ = (id) => document.getElementById(id);
 const audio = new AudioWakeManager();
 audio.setPreferences(profile);
 
-const coach = new GeminiCoachClient(() => apiConfig);
+const coach = new GeminiCoachClient(() => apiConfig, () => profile);
 
 const ble = new BleHeartRateClient({
   onHeartRate: (hr, ts) => {
@@ -84,13 +93,16 @@ function init() {
   bindNavigation();
   bindBleControls();
   bindWorkoutControls();
+  bindPicoocControls();
   bindProgramBuilder();
   bindSettingsControls();
   bindHistoryControls();
 
+  syncSessionContextUI();
   renderProgramsList();
   renderBuilderSteps();
   renderHistoryList();
+  renderPicoocAll();
   populateSettingsForm();
   updateSelectedProgramUI();
   renderWorkoutTick(buildIdleSnapshot());
@@ -102,9 +114,6 @@ function init() {
   });
 }
 
-/**
- * Гарантированный визуальный + звуковой отклик на любое касание кнопки в iOS Bluefy.
- */
 function bindTactileFeedback() {
   const selector = '.btn, .seg-btn, .nav-btn, .ble-pill';
 
@@ -137,14 +146,13 @@ function showToast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.classList.remove('show');
-  }, 1850);
+  }, 1900);
 }
 
 function popElement(id) {
   const el = $(id);
   if (!el) return;
   el.classList.remove('val-pop');
-  // Принудительный reflow для перезапуска CSS-перехода при быстрых нажатиях + / -
   void el.offsetWidth;
   el.classList.add('val-pop');
   clearTimeout(el._popTimer);
@@ -199,6 +207,11 @@ function bindNavigation() {
       const target = btn.dataset.tab;
       document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === target));
+      if (target === 'tab-picooc') {
+        requestAnimationFrame(() => drawWeightChart($('picoocChartCanvas'), picoocRecords));
+      } else if (target === 'tab-workout') {
+        requestAnimationFrame(() => drawHeartRateChart($('hrChartCanvas'), engine.timeline, computeHeartRateZones(profile)));
+      }
     });
   });
 }
@@ -227,7 +240,7 @@ function bindBleControls() {
         $('bleCard').classList.add('hidden');
       }, 500);
     } catch {
-      // сообщение уже показано в onError
+      // показано в onError
     } finally {
       btn.classList.remove('is-loading');
     }
@@ -275,7 +288,31 @@ function updateBleStatusUI(state, msg) {
   }
 }
 
+function syncSessionContextUI() {
+  const ctx = profile.sessionContext || 'post_strength';
+  ['ctxPostStrengthBtn', 'ctxCardioOnlyBtn', 'ctxPreSaunaBtn'].forEach((id) => {
+    const el = $(id);
+    el.classList.toggle('active', el.dataset.ctx === ctx);
+  });
+}
+
 function bindWorkoutControls() {
+  const ctxLabels = {
+    post_strength: 'Режим: После силовой (бережём ЦНС)',
+    cardio_only: 'Режим: Отдельное кардио',
+    pre_sauna: 'Режим: Перед хаммамом (контроль воды)',
+  };
+
+  ['ctxPostStrengthBtn', 'ctxCardioOnlyBtn', 'ctxPreSaunaBtn'].forEach((id) => {
+    $(id).addEventListener('click', () => {
+      const nextCtx = $(id).dataset.ctx;
+      profile.sessionContext = nextCtx;
+      saveProfile(profile);
+      syncSessionContextUI();
+      showToast(`✓ ${ctxLabels[nextCtx]}`);
+    });
+  });
+
   $('modeFreeBtn').addEventListener('click', () => {
     selectedMode = 'free';
     $('modeFreeBtn').classList.add('active');
@@ -306,7 +343,7 @@ function bindWorkoutControls() {
       startIncline: profile.freeStartIncline,
       startSpeed: profile.freeStartSpeed,
     });
-    ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
+    ble.setDemoLoad({ incline: engine.incline, speed: engine.speed, weightKg: profile.weightKg });
     showToast('▶ Тренировка запущена');
   });
 
@@ -401,10 +438,9 @@ function renderWorkoutTick(s) {
   $('btnFeedbackHard').disabled = s.status !== 'running';
   $('btnFeedbackAsk').disabled = s.status !== 'running';
 
-  // Подсветка кокпита по текущей зоне
   $('hrHeroCard').dataset.zone = s.zoneInfo.color;
+  $('heroWeightTag').textContent = String(profile.weightKg);
 
-  // Пульс и зона
   $('hrValue').textContent = s.hr > 0 ? String(s.hr) : '--';
   const slope = s.hrStats?.slope30s || 0;
   if (s.hr > 0) {
@@ -419,11 +455,11 @@ function renderWorkoutTick(s) {
   badge.className = `zone-badge ${s.zoneInfo.color}`;
 
   $('zoneLowLabel').textContent = String(s.zones.warmMin);
-  $('zoneRangeLabel').textContent = `FatMax: ${s.zones.zoneMin}–${s.zones.zoneMax}`;
+  $('zoneRangeLabel').textContent = `Зона 2: ${s.zones.zoneMin}–${s.zones.zoneMax}`;
   $('zoneHighLabel').textContent = String(s.zones.highLimit);
 
-  const scaleMin = s.zones.warmMin - 15;
-  const scaleMax = s.zones.highLimit + 15;
+  const scaleMin = s.zones.warmMin - 12;
+  const scaleMax = s.zones.highLimit + 12;
   const pct = s.hr > 0
     ? Math.min(98, Math.max(2, ((s.hr - scaleMin) / Math.max(20, scaleMax - scaleMin)) * 100))
     : 0;
@@ -437,7 +473,6 @@ function renderWorkoutTick(s) {
     stabEl.classList.add('hidden');
   }
 
-  // Шаг программы
   const showStep = isActive && s.mode === 'program' && s.currentStep;
   $('stepBanner').classList.toggle('hidden', !showStep);
   if (showStep) {
@@ -453,7 +488,6 @@ function renderWorkoutTick(s) {
       : 'Финальный шаг программы';
   }
 
-  // Нагрузка Impulse и метрики
   $('inclineValue').textContent = `${s.incline.toFixed(1)}%`;
   $('speedValue').textContent = `${s.speed.toFixed(1)}`;
   $('elapsedTime').textContent = formatMMSS(s.elapsedSec);
@@ -504,6 +538,183 @@ function updateSelectedProgramUI() {
     selectedProgramId = prog.id;
     $('activeProgramLabel').textContent = prog.name;
   }
+}
+
+/* ---------- УМНЫЕ ВЕСЫ PICOOC ---------- */
+function bindPicoocControls() {
+  $('inpManDate').value = new Date().toISOString().slice(0, 10);
+
+  $('btnUploadPicooc').addEventListener('click', () => {
+    $('inpPicoocFile').value = '';
+    $('inpPicoocFile').click();
+  });
+
+  $('inpPicoocFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const btn = $('btnUploadPicooc');
+    const statusEl = $('picoocUploadStatus');
+    btn.classList.add('is-loading');
+    statusEl.textContent = 'Сжатие скриншота и отправка в Gemini Vision…';
+    statusEl.style.color = '#8b9bb4';
+    showToast('⏳ Разбор скриншота PICOOC…');
+
+    try {
+      const img = await compressImageToBase64(file, 1280, 0.84);
+      const preview = $('picoocPreviewImg');
+      preview.src = img.previewUrl;
+      preview.classList.remove('hidden');
+
+      const aiRes = await coach.analyzePicoocImage({
+        base64Data: img.base64Data,
+        mimeType: img.mimeType,
+        previousRecords: picoocRecords,
+        profile,
+      });
+
+      const weight = Number(aiRes.weight_kg);
+      if (!Number.isFinite(weight) || weight < 35 || weight > 250) {
+        throw new Error('На скриншоте не найден корректный вес тела.');
+      }
+
+      const newRec = {
+        id: `picooc_${Date.now()}`,
+        measuredDate: aiRes.measured_date || new Date().toISOString().slice(0, 10),
+        weightKg: Math.round(weight * 10) / 10,
+        bodyFatPct: aiRes.body_fat_pct > 0 ? Math.round(aiRes.body_fat_pct * 10) / 10 : null,
+        waterPct: aiRes.water_pct > 0 ? Math.round(aiRes.water_pct * 10) / 10 : null,
+        muscleMassKg: aiRes.muscle_mass_kg > 0 ? Math.round(aiRes.muscle_mass_kg * 10) / 10 : null,
+        visceralFat: aiRes.visceral_fat > 0 ? aiRes.visceral_fat : null,
+        bmrKcal: aiRes.bmr_kcal > 0 ? Math.round(aiRes.bmr_kcal) : null,
+        bmi: aiRes.bmi > 0 ? Math.round(aiRes.bmi * 10) / 10 : null,
+        note: `Скриншот PICOOC (${aiRes.source})`,
+        verdict: aiRes.water_vs_fat_verdict || '',
+        details: aiRes.detailed_analysis || '',
+        plan: aiRes.action_plan_3days || '',
+      };
+
+      picoocRecords = addPicoocRecord(newRec);
+      applyWeightToProfile(newRec.weightKg);
+      renderPicoocAll();
+
+      $('picoocAiResultCard').classList.remove('hidden');
+      $('picoocAiVerdict').textContent = aiRes.water_vs_fat_verdict;
+      $('picoocAiDetails').textContent = aiRes.detailed_analysis;
+      $('picoocAiPlan').textContent = `План: ${aiRes.action_plan_3days}`;
+
+      statusEl.textContent = `✓ Распознано (${aiRes.source}): ${newRec.weightKg} кг • Вес дорожки обновлён`;
+      statusEl.style.color = '#6ee7b7';
+      showToast(`✓ PICOOC: ${newRec.weightKg} кг сохранено`);
+    } catch (err) {
+      statusEl.textContent = `✕ ${err?.message || err}`;
+      statusEl.style.color = '#fca5a5';
+    } finally {
+      btn.classList.remove('is-loading');
+    }
+  });
+
+  $('btnToggleManualPicooc').addEventListener('click', () => {
+    $('manualPicoocForm').classList.toggle('hidden');
+  });
+
+  $('btnSaveManualPicooc').addEventListener('click', () => {
+    const w = Number($('inpManWeight').value);
+    if (!Number.isFinite(w) || w < 35 || w > 240) {
+      showToast('Укажите корректный вес в кг');
+      return;
+    }
+    const fat = Number($('inpManFat').value);
+    const water = Number($('inpManWater').value);
+    const rec = {
+      id: `picooc_man_${Date.now()}`,
+      measuredDate: $('inpManDate').value || new Date().toISOString().slice(0, 10),
+      weightKg: Math.round(w * 10) / 10,
+      bodyFatPct: fat > 0 ? Math.round(fat * 10) / 10 : null,
+      waterPct: water > 0 ? Math.round(water * 10) / 10 : null,
+      muscleMassKg: null,
+      visceralFat: null,
+      bmrKcal: null,
+      bmi: Math.round((w / Math.pow((profile.heightCm || 182) / 100, 2)) * 10) / 10,
+      note: ($('inpManNote').value || '').trim() || 'Ручной замер',
+      verdict: '',
+    };
+
+    picoocRecords = addPicoocRecord(rec);
+    applyWeightToProfile(rec.weightKg);
+    $('inpManWeight').value = '';
+    $('inpManNote').value = '';
+    $('manualPicoocForm').classList.add('hidden');
+    renderPicoocAll();
+    showToast(`✓ Вес ${rec.weightKg} кг сохранён`);
+  });
+}
+
+function applyWeightToProfile(newWeightKg) {
+  profile.weightKg = Number(newWeightKg);
+  saveProfile(profile);
+  $('inpWeight').value = profile.weightKg;
+  $('heroWeightTag').textContent = String(profile.weightKg);
+}
+
+function renderPicoocAll() {
+  const latest = picoocRecords[0] || null;
+  const prev = picoocRecords[1] || null;
+
+  if (latest) {
+    const comp = computeBodyCompBreakdown(latest, prev);
+    $('picoocLatestDate').textContent = latest.measuredDate || '—';
+    $('picoocHeroWeight').textContent = Number(latest.weightKg).toFixed(1);
+
+    if (comp?.deltaWeight != null) {
+      const sign = comp.deltaWeight > 0 ? '+' : '';
+      $('picoocDeltaPill').textContent = `${sign}${comp.deltaWeight} кг к прошлому`;
+    } else {
+      $('picoocDeltaPill').textContent = 'Базовая точка';
+    }
+
+    $('picoocStatFatPct').textContent = latest.bodyFatPct != null ? `${latest.bodyFatPct}%` : '—';
+    $('picoocStatFatKg').textContent = comp?.fatMassKg != null ? `${comp.fatMassKg}` : '—';
+    $('picoocStatLeanKg').textContent = comp?.leanMassKg != null ? `${comp.leanMassKg}` : '—';
+    $('picoocStatWater').textContent = latest.waterPct != null ? `${latest.waterPct}%` : '—';
+    $('picoocSubMeta').textContent =
+      `СООБ: ${latest.bmrKcal || '—'} ккал • ИМТ: ${latest.bmi || '—'} • Расчёт дорожки идёт по ${profile.weightKg} кг`;
+  }
+
+  drawWeightChart($('picoocChartCanvas'), picoocRecords);
+
+  const list = $('picoocHistoryList');
+  list.innerHTML = '';
+  picoocRecords.forEach((rec) => {
+    const comp = computeBodyCompBreakdown(rec, null);
+    const el = document.createElement('div');
+    el.className = 'program-item';
+    el.innerHTML = `
+      <div class="row-between">
+        <strong>${Number(rec.weightKg).toFixed(1)} кг ${rec.bodyFatPct != null ? `• Жир ${rec.bodyFatPct}% (${comp.fatMassKg} кг)` : ''}</strong>
+        <span class="muted-note">${escapeHtml(rec.measuredDate || '')}</span>
+      </div>
+      <div class="muted-note" style="margin: 4px 0;">
+        ${rec.waterPct != null ? `Вода ${rec.waterPct}% • ` : ''}${rec.bmrKcal ? `СООБ ${rec.bmrKcal} ккал • ` : ''}${escapeHtml(rec.note || '')}
+      </div>
+      ${rec.verdict ? `<div style="font-size: 13px; color: #6ee7b7; margin-top: 4px;">${escapeHtml(rec.verdict)}</div>` : ''}
+      <div class="row" style="margin-top: 8px;">
+        <button class="btn btn-sm" data-act="use-weight">Взять вес (${rec.weightKg} кг)</button>
+        <button class="btn btn-sm btn-danger" data-act="del">Удалить</button>
+      </div>
+    `;
+    el.querySelector('[data-act="use-weight"]').addEventListener('click', () => {
+      applyWeightToProfile(rec.weightKg);
+      renderPicoocAll();
+      showToast(`✓ Для дорожки установлен вес ${rec.weightKg} кг`);
+    });
+    el.querySelector('[data-act="del"]').addEventListener('click', () => {
+      picoocRecords = deletePicoocRecord(rec.id);
+      renderPicoocAll();
+      showToast('Замер удалён');
+    });
+    list.appendChild(el);
+  });
 }
 
 /* ---------- ПРОГРАММЫ И КОНСТРУКТОР ---------- */
@@ -688,7 +899,7 @@ function renderHistoryList() {
         <span class="muted-note">${dt}</span>
       </div>
       <div class="muted-note" style="margin: 6px 0;">
-        ${item.duration_min} мин • Ср. ЧСС ${item.avg_hr} (макс ${item.max_hr}) • FatMax ${item.zone_pct}% • ${item.total_kcal} ккал (${item.fat_grams} г жира)
+        ${item.duration_min} мин • Ср. ЧСС ${item.avg_hr} (макс ${item.max_hr}) • Зона ${item.zone_pct}% • ${item.total_kcal} ккал (${item.fat_grams} г жира)
       </div>
       ${item.aiSummary?.analysis ? `<div style="font-size: 13px;">${escapeHtml(item.aiSummary.analysis)}</div>` : ''}
     `;
@@ -696,8 +907,12 @@ function renderHistoryList() {
   });
 }
 
-/* ---------- НАСТРОЙКИ ---------- */
+/* ---------- ПРОФИЛЬ И НАСТРОЙКИ ---------- */
 function populateSettingsForm() {
+  $('inpTargetKcal').value = profile.targetKcalDay || 2150;
+  $('inpTargetProtein').value = profile.targetProteinG || 170;
+  $('inpBioDossier').value = profile.bioDossier || '';
+
   $('inpAge').value = profile.age;
   $('inpWeight').value = profile.weightKg;
   $('inpRestHr').value = profile.restingHr;
@@ -727,15 +942,15 @@ function populateSettingsForm() {
 
 function updateKarvonenPreview() {
   const draft = {
-    age: Number($('inpAge').value) || 35,
-    restingHr: Number($('inpRestHr').value) || 62,
+    age: Number($('inpAge').value) || 25,
+    restingHr: Number($('inpRestHr').value) || 64,
     manualZoneOverride: $('chkManualZone').checked,
     zoneMin: Number($('inpZoneMin').value),
     zoneMax: Number($('inpZoneMax').value),
   };
   const z = computeHeartRateZones(draft);
   $('karvonenPreview').textContent =
-    `ЧСС макс: ${z.hrMax} • FatMax (60–70%): ${z.zoneMin}–${z.zoneMax} уд/мин (перегруз > ${z.highLimit})`;
+    `ЧСС макс: ${z.hrMax} • Активный коридор: ${z.zoneMin}–${z.zoneMax} уд/мин (порог перегрузки > ${z.highLimit})`;
 }
 
 function bindSettingsControls() {
@@ -760,7 +975,7 @@ function bindSettingsControls() {
     const statusEl = $('voiceTestStatus');
     statusEl.textContent = 'Запуск звука и речи...';
     showToast('🔊 Проверка голоса…');
-    audio.speak('Голос тренера настроен. Пульс в зоне жиросжигания, держим темп.', {
+    audio.speak('Персональный профиль загружен. Целевой коридор сто двадцать два — сто тридцать восемь ударов.', {
       cue: 'step',
       immediate: true,
       onStatus: (msg) => {
@@ -773,7 +988,7 @@ function bindSettingsControls() {
     const btn = $('btnTestApi');
     const out = $('apiTestResult');
     btn.classList.add('is-loading');
-    out.textContent = 'Запрос к Google AI Studio...';
+    out.textContent = 'Запрос к Google AI Studio (с авто-повтором при 503)...';
     out.style.color = '#94a3b8';
     try {
       const reply = await coach.testConnection($('inpApiKey').value, $('selPrimaryModel').value);
@@ -791,15 +1006,18 @@ function bindSettingsControls() {
   $('btnSaveSettings').addEventListener('click', () => {
     const draftProfile = {
       ...profile,
-      age: Number($('inpAge').value) || 35,
-      weightKg: Number($('inpWeight').value) || 85,
-      restingHr: Number($('inpRestHr').value) || 62,
+      targetKcalDay: Number($('inpTargetKcal').value) || 2150,
+      targetProteinG: Number($('inpTargetProtein').value) || 170,
+      bioDossier: ($('inpBioDossier').value || '').trim(),
+      age: Number($('inpAge').value) || 25,
+      weightKg: Number($('inpWeight').value) || 108,
+      restingHr: Number($('inpRestHr').value) || 64,
       manualZoneOverride: $('chkManualZone').checked,
-      zoneMin: Number($('inpZoneMin').value) || 135,
-      zoneMax: Number($('inpZoneMax').value) || 147,
+      zoneMin: Number($('inpZoneMin').value) || 122,
+      zoneMax: Number($('inpZoneMax').value) || 138,
       inclineStep: Math.max(0.5, Number($('inpIncStep').value) || 1.0),
       inclineMax: Math.max(5, Number($('inpIncMax').value) || 15),
-      freeStartIncline: Math.max(0, Number($('inpFreeInc').value) || 4),
+      freeStartIncline: Math.max(0, Number($('inpFreeInc').value) || 5),
       freeStartSpeed: Math.max(1, Number($('inpFreeSpd').value) || 4.0),
       voiceEnabled: $('chkVoiceEnabled').checked,
       beepEnabled: $('chkBeepEnabled').checked,
@@ -830,8 +1048,9 @@ function bindSettingsControls() {
       engine.resetState();
       renderWorkoutTick(buildIdleSnapshot());
     }
-    showToast('✓ Настройки сохранены');
-    $('settingsSavedMsg').textContent = '✓ Настройки сохранены';
+    renderPicoocAll();
+    showToast('✓ Профиль и настройки сохранены');
+    $('settingsSavedMsg').textContent = '✓ Профиль и настройки сохранены';
     setTimeout(() => {
       $('settingsSavedMsg').textContent = '';
     }, 2500);

@@ -687,7 +687,8 @@ body {
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
@@ -696,12 +697,21 @@ body {
   background: #080b12;
   color: var(--text);
   font-size: 15px;
+  font-family: inherit;
   outline: none;
   transition: border-color 0.15s ease;
 }
 
+.field textarea {
+  min-height: 96px;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
 .field input:focus,
-.field select:focus {
+.field select:focus,
+.field textarea:focus {
   border-color: var(--primary);
 }
 
@@ -758,10 +768,54 @@ body {
   height: 135px;
 }
 
-#hrChartCanvas {
+#hrChartCanvas,
+#picoocChartCanvas {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.seg-control-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: #080b12;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 3px;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+
+.seg-control-3 .seg-btn {
+  min-height: 36px;
+  font-size: 12px;
+  padding: 4px 6px;
+}
+
+.picooc-hero-weight {
+  font-size: 46px;
+  font-weight: 800;
+  letter-spacing: -1.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.delta-pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.picooc-preview-img {
+  max-height: 180px;
+  max-width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  display: block;
+  margin: 10px auto 0;
 }
 
 .muted-note {
@@ -769,7 +823,7 @@ body {
   color: var(--muted);
 }
 
-/* Стеклянная нижняя навигация с чистыми SVG-иконками */
+/* Стеклянная нижняя навигация с чистыми SVG-иконками (5 разделов) */
 .bottom-nav {
   position: fixed;
   bottom: 0;
@@ -781,8 +835,8 @@ body {
   -webkit-backdrop-filter: blur(18px);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(5, 1fr);
+  padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
 }
 
 .nav-btn {

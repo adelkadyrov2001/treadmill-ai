@@ -1,17 +1,19 @@
 /**
- * ИИ-агент тренера на базе Gemini Interactions API (v1beta/interactions).
- * Поддерживает строгий JSON Schema output, автоматический фоллбэк 3.8-flash -> 3.5-flash-lite
- * и детерминированный оффлайн-тренер при отсутствии сети или API-ключа.
+ * ИИ-агент тренера и анализатор состава тела PICOOC на базе Gemini Interactions API (v2.0).
+ * Включает:
+ * - Умный повтор запроса (retry 1.35с при секундных 503 пиках)
+ * - Правильную лесенку моделей по убыванию интеллекта: 4-hydrogen -> 3.8-flash -> 3.6-flash -> 3.5-flash-lite
+ * - Персональное био-досье (рекомпозиция, ГСПГ/инсулин, режим после силовой / перед хаммамом)
+ * - Мультимодальное распознавание и физиологический разбор скриншотов умных весов PICOOC
  */
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 
-// Цепочка бесплатных моделей (Free Tier): если выбранная временно вернула 503/429, пробуем следующую
-const FREE_TIER_CASCADE = [
+const SMART_MODEL_LADDER = [
   'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
   'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
 ];
 
 const COACH_RESPONSE_SCHEMA = {
@@ -19,7 +21,7 @@ const COACH_RESPONSE_SCHEMA = {
   properties: {
     voice_text: {
       type: 'string',
-      description: 'Короткая живая фраза для озвучки в наушники на русском языке (1-2 предложения, до 25 слов).',
+      description: 'Короткая живая фраза для озвучки в наушники на русском языке (1-2 предложения, до 26 слов, числа и проценты словами или просто цифрами без спецсимволов).',
     },
     action: {
       type: 'string',
@@ -28,7 +30,7 @@ const COACH_RESPONSE_SCHEMA = {
     },
     suggested_incline: {
       type: 'number',
-      description: 'Рекомендуемый наклон дорожки в % (с шагом дорожки, например 8.0).',
+      description: 'Рекомендуемый наклон дорожки в % (с шагом дорожки, например 7.0).',
     },
     suggested_speed: {
       type: 'number',
@@ -36,7 +38,7 @@ const COACH_RESPONSE_SCHEMA = {
     },
     coach_note: {
       type: 'string',
-      description: 'Краткая поясняющая строка для карточки на экране (до 70 символов).',
+      description: 'Краткая поясняющая строка для карточки на экране (до 75 символов).',
     },
   },
   required: ['voice_text', 'action', 'suggested_incline', 'suggested_speed', 'coach_note'],
@@ -52,9 +54,50 @@ const SUMMARY_RESPONSE_SCHEMA = {
   required: ['headline', 'analysis', 'next_workout_tip'],
 };
 
+const PICOOC_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    measured_date: {
+      type: 'string',
+      description: 'Дата замера в формате YYYY-MM-DD (если на скриншоте нет года — используй 2026; если даты нет совсем — сегодняшнюю).',
+    },
+    weight_kg: { type: 'number', description: 'Вес тела в кг (например 108.0).' },
+    body_fat_pct: { type: 'number', description: 'Телесный жир в % (или 0, если нет на скриншоте).' },
+    water_pct: { type: 'number', description: 'Вода в организме в % (или 0, если нет на скриншоте).' },
+    muscle_mass_kg: { type: 'number', description: 'Мышцы в кг или % как указано (или 0, если нет).' },
+    visceral_fat: { type: 'number', description: 'Индекс висцерального жира (или 0, если нет).' },
+    bmr_kcal: { type: 'number', description: 'СООБ / базовый обмен веществ в ккал (или 0, если нет).' },
+    bmi: { type: 'number', description: 'ИМТ (или 0, если нет).' },
+    water_vs_fat_verdict: {
+      type: 'string',
+      description: 'Короткий главный вывод (1-2 предложения): что изменилось на самом деле — вода/гликоген/отёк или жир/мышцы.',
+    },
+    detailed_analysis: {
+      type: 'string',
+      description: 'Подробный разбор динамики с цифрами относительно прошлых замеров и контекста пользователя (до 5 предложений).',
+    },
+    action_plan_3days: {
+      type: 'string',
+      description: 'Конкретный план на 3-5 дней по питанию (калории/белок/вода), добавкам и кардио на дорожке без резких голодовок.',
+    },
+  },
+  required: [
+    'measured_date',
+    'weight_kg',
+    'body_fat_pct',
+    'water_pct',
+    'bmr_kcal',
+    'bmi',
+    'water_vs_fat_verdict',
+    'detailed_analysis',
+    'action_plan_3days',
+  ],
+};
+
 export class GeminiCoachClient {
-  constructor(getApiConfig) {
+  constructor(getApiConfig, getProfile) {
     this.getApiConfig = getApiConfig;
+    this.getProfile = getProfile;
     this.inFlight = false;
     this.callCount = 0;
     this.lastModelUsed = null;
@@ -67,7 +110,7 @@ export class GeminiCoachClient {
   }
 
   /**
-   * Проверка ключа прямо из экрана настроек (с авто-резервом при 503 перегрузке серверов).
+   * Проверка ключа из экрана настроек с повтором при 503 и честной лесенкой моделей.
    */
   async testConnection(apiKey, model = 'gemini-4-hydrogen') {
     const trimmed = (apiKey || '').trim();
@@ -75,14 +118,17 @@ export class GeminiCoachClient {
       throw new Error('Введите API-ключ Google AI Studio.');
     }
 
-    const candidates = buildModelChain(model);
+    const attempts = buildAttemptPlan(model);
     let firstErr = null;
 
-    for (const candidate of candidates) {
+    for (const item of attempts) {
+      if (item.delayMs > 0) {
+        await sleep(item.delayMs);
+      }
       const payload = {
-        model: candidate,
+        model: item.model,
         system_instruction: 'Отвечай кратко на русском.',
-        input: 'Скажи ровно: «Связь с тренером Gemini установлена».',
+        input: 'Скажи ровно: «Связь с персональным тренером Gemini установлена».',
         generation_config: {
           thinking_level: 'low',
           max_output_tokens: 300,
@@ -95,23 +141,23 @@ export class GeminiCoachClient {
         if (!text) {
           throw new Error('API ответил без текстового результата.');
         }
-        if (candidate !== model) {
-          return `${text.trim()} (${model} перегружена 503 → ответила резервная ${candidate})`;
+        if (item.model !== model) {
+          return `${text.trim()} (${model} занята → сработала ${item.model})`;
         }
-        return `${text.trim()} (модель: ${candidate})`;
+        return `${text.trim()} (${item.model}${item.isRetry ? ', со 2-й попытки' : ''})`;
       } catch (err) {
         if (!firstErr) firstErr = err;
-        if (!isRetriableModelError(err)) {
+        if (!isFallbackEligibleError(err)) {
           throw err;
         }
       }
     }
 
-    throw firstErr || new Error('Все бесплатные модели временно перегружены (503).');
+    throw firstErr || new Error('Серверы бесплатного тарифа сейчас перегружены (503).');
   }
 
   /**
-   * Получение подсказки в реальном времени во время тренировки.
+   * Подсказка в прямом эфире во время тренировки с учётом био-досье и типа сессии.
    */
   async requestLiveAdvice(context) {
     if (this.inFlight) {
@@ -119,6 +165,7 @@ export class GeminiCoachClient {
     }
 
     const config = this.getApiConfig();
+    const profile = this.getProfile ? this.getProfile() : {};
     const apiKey = (config.apiKey || '').trim();
     if (!apiKey) {
       return {
@@ -129,28 +176,33 @@ export class GeminiCoachClient {
 
     this.inFlight = true;
     try {
-      const systemInstruction = buildCoachSystemPrompt(config.coachStyle);
+      const systemInstruction = buildCoachSystemPrompt(profile, config.coachStyle);
       const userPayload = JSON.stringify(context);
       const primary = config.primaryModel || 'gemini-4-hydrogen';
-      const candidates = buildModelChain(primary, config.fallbackModel);
+      const attempts = buildAttemptPlan(primary);
 
       let lastErr = null;
-      for (const candidate of candidates) {
+      for (const item of attempts) {
+        if (item.delayMs > 0) {
+          await sleep(item.delayMs);
+        }
         try {
           const result = await this._callStructured(
             apiKey,
-            candidate,
+            item.model,
             systemInstruction,
             userPayload,
-            COACH_RESPONSE_SCHEMA
+            COACH_RESPONSE_SCHEMA,
+            'low',
+            11000
           );
           this.callCount += 1;
-          this.lastModelUsed = candidate;
+          this.lastModelUsed = item.model;
           this.lastError = null;
-          return { ...normalizeAdvice(result, context), source: candidate };
+          return { ...normalizeAdvice(result, context), source: item.model };
         } catch (err) {
           lastErr = err;
-          if (!isRetriableModelError(err)) {
+          if (!isFallbackEligibleError(err)) {
             break;
           }
         }
@@ -174,40 +226,113 @@ export class GeminiCoachClient {
    */
   async requestWorkoutSummary(summaryContext) {
     const config = this.getApiConfig();
+    const profile = this.getProfile ? this.getProfile() : {};
     const apiKey = (config.apiKey || '').trim();
     if (!apiKey) {
       return buildOfflineSummary(summaryContext);
     }
 
-    const systemInstruction =
-      'Ты спортивный физиолог. Дай краткий, точный разбор тренировки по жиросжиганию на беговой дорожке на русском языке (без воды, с цифрами).';
-    const candidates = buildModelChain(config.primaryModel || 'gemini-4-hydrogen', config.fallbackModel);
+    const systemInstruction = [
+      'Ты спортивный физиолог и персональный наставник пользователя.',
+      `Контекст пользователя: ${profile.bioDossier || ''}`,
+      `Текущий вес: ${profile.weightKg || 108} кг, ориентир питания: ${profile.targetKcalDay || 2150} ккал и ${profile.targetProteinG || 170} г белка.`,
+      'Сделай краткий, конкретный разбор завершённой ходьбы на дорожке (с цифрами, оценкой удержания Зоны 2 122–138 уд/мин и советом по восстановлению/воде/белку без призывов резко урезать еду).',
+    ].join('\n');
 
-    for (const candidate of candidates) {
+    const attempts = buildAttemptPlan(config.primaryModel || 'gemini-4-hydrogen');
+
+    for (const item of attempts) {
+      if (item.delayMs > 0) await sleep(item.delayMs);
       try {
         const parsed = await this._callStructured(
           apiKey,
-          candidate,
+          item.model,
           systemInstruction,
           JSON.stringify(summaryContext),
-          SUMMARY_RESPONSE_SCHEMA
+          SUMMARY_RESPONSE_SCHEMA,
+          'low',
+          14000
         );
-        return { ...parsed, source: candidate };
+        return { ...parsed, source: item.model };
       } catch (err) {
-        if (!isRetriableModelError(err)) break;
+        if (!isFallbackEligibleError(err)) break;
       }
     }
     return buildOfflineSummary(summaryContext);
   }
 
-  async _callStructured(apiKey, model, systemInstruction, inputText, schema) {
+  /**
+   * Мультимодальное распознавание скриншота умных весов PICOOC + физиологический анализ динамики.
+   */
+  async analyzePicoocImage({ base64Data, mimeType, previousRecords, profile }) {
+    const config = this.getApiConfig();
+    const apiKey = (config.apiKey || '').trim();
+    if (!apiKey) {
+      throw new Error('Сначала укажите API-ключ Gemini во вкладке «Настройки».');
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const historySnippet = (previousRecords || []).slice(0, 6).map((r) => ({
+      date: r.measuredDate,
+      weight_kg: r.weightKg,
+      fat_pct: r.bodyFatPct,
+      water_pct: r.waterPct,
+      bmr: r.bmrKcal,
+      note: r.note || '',
+    }));
+
+    const systemInstruction = [
+      'Ты эксперт по спортивной медицине, биоимпедансометрии (весы PICOOC) и рекомпозиции тела.',
+      `Досье пользователя: ${profile?.bioDossier || ''}`,
+      'Твоя задача: 1) Точно считать все цифры со скриншота приложения PICOOC. 2) Сравнить с прошлыми замерами и объяснить реальную физиологию изменений.',
+      'Важно: биоимпедансные весы реагируют на задержку воды, гликоген (1 г гликогена держит ~3–4 г воды), солёную/углеводную пищу в праздники и посттренировочный отёк мышц.',
+      'Никогда не предлагай экстремальный дефицит или голодовки — опирайся на плановый коридор ~2100–2200 ккал, белок 160–180 г/сут, нормализацию воды/магния, учёт низкого ГСПГ/инсулинорезистентности и спокойную ходьбу в горку на пульсе 122–138 уд/мин.',
+    ].join('\n');
+
+    const promptText = [
+      `Сегодняшняя дата: ${todayIso}.`,
+      `Предыдущие замеры PICOOC: ${JSON.stringify(historySnippet)}.`,
+      'Распознай показатели со скриншота PICOOC и верни полный JSON по схеме.',
+    ].join('\n');
+
+    const multimodalInput = [
+      { type: 'text', text: promptText },
+      { type: 'image', data: base64Data, mime_type: mimeType || 'image/jpeg' },
+    ];
+
+    const attempts = buildAttemptPlan(config.primaryModel || 'gemini-4-hydrogen');
+    let lastErr = null;
+
+    for (const item of attempts) {
+      if (item.delayMs > 0) await sleep(item.delayMs);
+      try {
+        const parsed = await this._callStructured(
+          apiKey,
+          item.model,
+          systemInstruction,
+          multimodalInput,
+          PICOOC_RESPONSE_SCHEMA,
+          'medium',
+          22000
+        );
+        return { ...parsed, source: item.model };
+      } catch (err) {
+        lastErr = err;
+        if (!isFallbackEligibleError(err)) break;
+      }
+    }
+
+    throw lastErr || new Error('Не удалось распознать скриншот PICOOC.');
+  }
+
+  async _callStructured(apiKey, model, systemInstruction, inputPayload, schema, thinkingLevel = 'low', timeoutMs = 12000) {
     const body = {
       model,
       system_instruction: systemInstruction,
-      input: inputText,
+      input: inputPayload,
       generation_config: {
-        thinking_level: 'low',
-        max_output_tokens: 450,
+        thinking_level: thinkingLevel,
+        max_output_tokens: 900,
       },
       response_format: {
         type: 'text',
@@ -216,7 +341,7 @@ export class GeminiCoachClient {
       },
     };
 
-    const data = await this._postInteraction(apiKey, body, 11000);
+    const data = await this._postInteraction(apiKey, body, timeoutMs);
     const text = extractInteractionText(data);
     if (!text) {
       throw new Error('Пустой ответ модели Gemini');
@@ -247,7 +372,7 @@ export class GeminiCoachClient {
         } catch {
           details = await response.text();
         }
-        throw new Error(`HTTP ${response.status}: ${details.slice(0, 180)}`);
+        throw new Error(`HTTP ${response.status}: ${details.slice(0, 200)}`);
       }
 
       return await response.json();
@@ -266,12 +391,26 @@ export class GeminiCoachClient {
   }
 }
 
-function buildModelChain(primary, secondary = null) {
-  const ordered = [primary, secondary, ...FREE_TIER_CASCADE].filter(Boolean);
-  return [...new Set(ordered)];
+/**
+ * Строит план попыток: сначала выбранная топ-модель + 1 повтор через 1.35с при секундном 503,
+ * затем спуск строго по убыванию интеллекта (3.8-flash с повтором -> 3.6-flash -> 3.5-flash-lite).
+ */
+function buildAttemptPlan(primary) {
+  const uniqueModels = [...new Set([primary, ...SMART_MODEL_LADDER].filter(Boolean))];
+  const plan = [];
+
+  uniqueModels.forEach((m, idx) => {
+    plan.push({ model: m, delayMs: 0, isRetry: false });
+    // Даём повторный шанс самым умным моделям перед спуском ниже
+    if (idx === 0 || m === 'gemini-4-hydrogen' || m === 'gemini-3.8-flash') {
+      plan.push({ model: m, delayMs: 1350, isRetry: true });
+    }
+  });
+
+  return plan;
 }
 
-function isRetriableModelError(err) {
+function isFallbackEligibleError(err) {
   const msg = String(err?.message || err);
   return (
     msg.includes('503') ||
@@ -281,34 +420,46 @@ function isRetriableModelError(err) {
     msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('high demand') ||
     msg.includes('overloaded') ||
+    msg.includes('not available on the Free tier') ||
+    msg.includes('billing') ||
     msg.includes('Таймаут')
   );
 }
 
-function buildCoachSystemPrompt(coachStyle = 'balanced') {
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildCoachSystemPrompt(profile = {}, coachStyle = 'balanced') {
   const tone =
     coachStyle === 'energetic'
-      ? 'Тон: бодрый, мотивирующий, энергичный.'
+      ? 'Тон: бодрый, уверенный, поддерживающий.'
       : coachStyle === 'calm'
-        ? 'Тон: спокойный, уверенный, рассудительный.'
-        : 'Тон: чёткий, дружелюбный персональный тренер.';
+        ? 'Тон: спокойный, вдумчивый, физиологичный.'
+        : 'Тон: чёткий, свойский персональный тренер по рекомпозиции.';
+
+  const sessionMap = {
+    post_strength:
+      'Контекст сессии: ХОДЬБА ПОСЛЕ СИЛОВОЙ ТРЕНИРОВКИ. Береги ЦНС и мышцы, не давай пульсу надолго уходить выше потолка зоны (138 уд/мин), чтобы не задирать кортизол и вечерний аппетит.',
+    cardio_only:
+      'Контекст сессии: ОТДЕЛЬНАЯ КАРДИО-СЕССИЯ. Можно уверенно работать в середине и верхней половине целевого коридора 122–138 уд/мин для повышения инсулиночувствительности.',
+    pre_sauna:
+      'Контекст сессии: КАРДИО ПЕРЕД ХАММАМОМ / САУНОЙ. Особое внимание к перегреву и кардиодрейфу пульса, периодически напоминай пить воду/магний и мягко снижай наклон за 5 мин до финиша.',
+  };
 
   return [
-    'Ты персональный ИИ-тренер по жиросжиганию на примитивной беговой дорожке Impulse (без авто-управления, пользователь меняет наклон и скорость кнопками вручную).',
+    'Ты персональный ИИ-тренер пользователя на примитивной беговой дорожке Impulse (наклон и скорость переключаются вручную кнопками).',
     tone,
-    'Цель тренировки: удерживать пульс в целевой зоне жиросжигания FatMax (Зона 2), не сваливаясь в анаэробный перегруз.',
-    'Правила рекомендаций:',
-    '1. Учитывай физиологическую инерцию пульса: после смены нагрузки пульс стабилизируется 60-90 секунд. Если stabilisation_cooldown_sec > 0 или пульс уже уверенно движется к зоне (hr_slope_30s), НЕ предлагай резкую коррекцию.',
-    '2. На дорожке Impulse шаг наклона задан в incline_step (обычно 1%), шаг скорости в speed_step (0.1 км/ч). Меняй преимущественно наклон на 1-2% за раз (1% наклона при 4 км/ч даёт ~+4..6 уд/мин), скорость меняй мягко (±0.2..0.3 км/ч) только если наклон уже на пределе или неудобен.',
-    '3. Никогда не превышай limits (incline_min..incline_max, speed_min..speed_max).',
-    '4. Пиши voice_text максимально естественно для голосовой озвучки в наушники: без символов %, скобок и слэшей — словами (например: «наклон восемь», «скорость четыре и два»). Длина 1-2 коротких предложения.',
-    '5. Если event == "USER_EASY" — можно чуть прибавить нагрузку при низком/среднем пульсе; если "USER_HARD" — снизить наклон на 1-2% и поддержать.',
+    `Личное досье атлета: ${profile.bioDossier || ''}`,
+    sessionMap[profile.sessionContext] || sessionMap.post_strength,
+    'Правила управления нагрузкой:',
+    '1. Целевой коридор аэробного жиросжигания задан в zone_min..zone_max (базово 122–138 уд/мин). Учитывай инерцию ЧСС 60–90 секунд после смены уклона.',
+    '2. При весе ~105–108 кг даже умеренный уклон 6–9% на скорости 3.8–4.2 км/ч даёт высокий расход калорий без ударной нагрузки на колени и связки. Корректируй в первую очередь наклон на 1–2% (шаг incline_step).',
+    '3. Никогда не мотивируй через чувство вины за вес или «отработку еды» — фокус на спокойном окислении жиров, чувствительности к инсулину и сохранении силовых.',
+    '4. Пиши voice_text естественно для русской голосовой озвучки: 1–2 коротких предложения без символов %, слэшей и скобок (например: «наклон семь, скорость четыре»).',
   ].join('\n');
 }
 
-/**
- * Извлечение текста из нового REST-ответа Interactions API (steps) и fallback на legacy (outputs).
- */
 export function extractInteractionText(data) {
   if (!data || typeof data !== 'object') return '';
 
@@ -369,17 +520,14 @@ function normalizeAdvice(raw, ctx) {
   const action = allowedActions.includes(raw?.action) ? raw.action : 'keep';
 
   return {
-    voice_text: String(raw?.voice_text || 'Держи текущий темп, всё под контролем.').trim(),
+    voice_text: String(raw?.voice_text || 'Держи ровный шаг, пульс под контролем.').trim(),
     action,
     suggested_incline: Number(clampedInc.toFixed(1)),
     suggested_speed: Number(clampedSpd.toFixed(1)),
-    coach_note: String(raw?.coach_note || 'Контроль пульса').trim(),
+    coach_note: String(raw?.coach_note || 'Контроль зоны 122–138').trim(),
   };
 }
 
-/**
- * Детерминированный оффлайн-тренер: работает, если нет интернета, ключа или лимита.
- */
 export function buildOfflineAdvice(ctx) {
   const hr = ctx.hr_current || 0;
   const zMin = ctx.zone_min;
@@ -392,78 +540,76 @@ export function buildOfflineAdvice(ctx) {
 
   if (ctx.event === 'WORKOUT_START') {
     return {
-      voice_text: `Старт тренировки. Держи наклон ${inc} и скорость ${spd}, спокойно врабатываемся.`,
+      voice_text: `Начинаем ходьбу. Поставь наклон ${inc} и скорость ${spd}, плавно выходим в целевой коридор от ${zMin} до ${zMax}.`,
       action: 'keep',
       suggested_incline: inc,
       suggested_speed: spd,
-      coach_note: 'Разминка и плавный вход в зону',
+      coach_note: `Плавный вход в зону ${zMin}–${zMax}`,
     };
   }
 
   if (ctx.event === 'USER_HARD') {
     const nextInc = Math.max(minInc, inc - step * 2);
     return {
-      voice_text: `Сбавляем нагрузку. Уменьши наклон до ${nextInc}, дыши глубже и ровнее.`,
+      voice_text: `Бережём центральную нервную систему. Убавь наклон до ${nextInc}, дыши спокойно.`,
       action: 'adjust_down',
       suggested_incline: nextInc,
       suggested_speed: spd,
-      coach_note: `Снижение уклона до ${nextInc}% по самочувствию`,
+      coach_note: `Снижение уклона до ${nextInc}% без перегруза`,
     };
   }
 
   if (hr <= 0) {
     return {
-      voice_text: 'Сигнал пульса потерян, проверь браслет и трансляцию пульса.',
+      voice_text: 'Нет сигнала с браслета, проверь ремешок и режим трансляции пульса.',
       action: 'warning',
       suggested_incline: inc,
       suggested_speed: spd,
-      coach_note: 'Нет сигнала ЧСС с браслета',
+      coach_note: 'Ожидание сигнала ЧСС',
     };
   }
 
-  if (hr > zMax + 5) {
-    const drop = hr > zMax + 12 ? step * 2 : step;
+  if (hr > zMax + 4) {
+    const drop = hr > zMax + 10 ? step * 2 : step;
     const nextInc = Math.max(minInc, inc - drop);
     const nextSpd = nextInc === inc ? Math.max(ctx.limits?.speedMin ?? 2, Number((spd - 0.3).toFixed(1))) : spd;
     return {
-      voice_text: `Пульс ${hr}, вышли выше зоны жиросжигания. Поставь наклон ${nextInc} и скорость ${nextSpd}.`,
+      voice_text: `Пульс ${hr}, вышли выше коридора ${zMax}. Снизь наклон до ${nextInc}, скорость ${nextSpd}, не задираем кортизол.`,
       action: 'adjust_down',
       suggested_incline: nextInc,
       suggested_speed: nextSpd,
-      coach_note: `Оффлайн-коррекция: возврат в ${zMin}–${zMax} уд/мин`,
+      coach_note: `Возврат в аэробную зону ${zMin}–${zMax}`,
     };
   }
 
   if (hr < zMin - 4 && (ctx.stabilization_cooldown_sec || 0) <= 0) {
     const add = hr < zMin - 12 ? step * 2 : step;
     const nextInc = Math.min(maxInc, inc + add);
-    const nextSpd = nextInc === inc ? Math.min(ctx.limits?.speedMax ?? 10, Number((spd + 0.3).toFixed(1))) : spd;
+    const nextSpd = nextInc === inc ? Math.min(ctx.limits?.speedMax ?? 10, Number((spd + 0.2).toFixed(1))) : spd;
     return {
-      voice_text: `Пульс ${hr}, пока ниже целевой зоны. Прибавь наклон до ${nextInc}, скорость ${nextSpd}.`,
+      voice_text: `Пульс ${hr}, есть запас до рабочей зоны. Подними наклон до ${nextInc}, скорость ${nextSpd}.`,
       action: 'adjust_up',
       suggested_incline: nextInc,
       suggested_speed: nextSpd,
-      coach_note: `Оффлайн-коррекция: вход в зону ${zMin}–${zMax}`,
+      coach_note: `Выход в зону ${zMin}–${zMax} уд/мин`,
     };
   }
 
   return {
-    voice_text: `Отличный ход, пульс ${hr} точно в зоне жиросжигания. Продолжай в том же темпе.`,
+    voice_text: `Пульс ${hr}, ровно в твоей рабочей зоне. Идём спокойно и жжём жир без лишнего стресса.`,
     action: 'praise',
     suggested_incline: inc,
     suggested_speed: spd,
-    coach_note: `Стабильно в Зоне FatMax (${zMin}–${zMax})`,
+    coach_note: `Точно в коридоре ${zMin}–${zMax}`,
   };
 }
 
 function buildOfflineSummary(ctx) {
   return {
-    headline: `Тренировка завершена: ${ctx.duration_min} мин`,
-    analysis: `Средний пульс ${ctx.avg_hr} уд/мин, в целевой зоне жиросжигания ${ctx.zone_pct}% времени. Расчётный расход ${ctx.total_kcal} ккал (около ${ctx.fat_grams} г жира).`,
+    headline: `Сессия завершена: ${ctx.duration_min} мин`,
+    analysis: `Средний пульс ${ctx.avg_hr} уд/мин, удержание зоны ${ctx.zone_min}–${ctx.zone_max}: ${ctx.zone_pct}% времени. Расход при текущем весе: ${ctx.total_kcal} ккал (~${ctx.fat_grams} г жира).`,
     next_workout_tip:
-      ctx.zone_pct >= 65
-        ? 'Отличное попадание в зону. В следующий раз добавьте 3–5 минут к основной части.'
-        : 'На старте выходите на рабочий уклон чуть быстрее или корректируйте наклон на 1–2% при выходе из коридора.',
+      'Восполните воду и электролиты (магний), закройте норму белка 160–180 г без резкого урезания калорий.',
     source: 'offline',
   };
 }

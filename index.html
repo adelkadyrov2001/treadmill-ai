@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Impulse FatBurn AI — Тренер пульса</title>
-  <link rel="stylesheet" href="css/styles.css?v=4" />
+  <title>Impulse FatBurn AI — Персональный тренер</title>
+  <link rel="stylesheet" href="css/styles.css?v=5" />
 </head>
 <body ontouchstart="">
   <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
@@ -14,7 +14,7 @@
   <header class="app-header">
     <div class="brand-title">
       <span>Impulse FatBurn</span>
-      <span class="version-tag">v1.3</span>
+      <span class="version-tag">v2.0</span>
     </div>
     <button id="bleStatusPill" type="button" class="ble-pill" title="Нажмите для настройки датчика">
       Датчик не подключён
@@ -54,9 +54,9 @@
             <div id="zonePointer" class="zone-bar-pointer"></div>
           </div>
           <div class="zone-bar-labels">
-            <span id="zoneLowLabel">Мин</span>
-            <span id="zoneRangeLabel">FatMax: 135–147</span>
-            <span id="zoneHighLabel">Макс</span>
+            <span id="zoneLowLabel">112</span>
+            <span id="zoneRangeLabel">Зона 2: 122–138</span>
+            <span id="zoneHighLabel">149</span>
           </div>
         </div>
 
@@ -72,7 +72,7 @@
           </div>
           <div class="stat-cell">
             <div id="zonePct" class="stat-val">0%</div>
-            <div class="stat-lbl">В FatMax</div>
+            <div class="stat-lbl">В 122–138</div>
           </div>
           <div class="stat-cell">
             <div id="totalKcal" class="stat-val">0</div>
@@ -84,9 +84,9 @@
           </div>
         </div>
         <div class="hero-sub-meta">
-          <span>Мощность: <strong id="kcalPerHour">0</strong> ккал/ч</span>
+          <span>Мощность (<span id="heroWeightTag">108</span> кг): <strong id="kcalPerHour">0</strong> ккал/ч</span>
           <span>•</span>
-          <span>ИИ-подсказки: <strong id="aiCallCount">0</strong></span>
+          <span>ИИ: <strong id="aiCallCount">0</strong></span>
         </div>
       </div>
 
@@ -115,7 +115,7 @@
           </div>
         </div>
         <div id="coachVoiceText" class="coach-voice-text">
-          Подключите браслет и нажмите «Начать тренировку» — тренер проведёт вас в зоне жиросжигания.
+          Профиль синхронизирован (108 кг • целевая зона 122–138 уд/мин). Подключите браслет и начинайте ходьбу.
         </div>
         <div id="coachMeta" class="coach-meta">Готов к старту</div>
 
@@ -136,7 +136,7 @@
         <div class="impulse-grid">
           <div class="impulse-box">
             <div class="muted-note">Наклон</div>
-            <div><span id="inclineValue" class="impulse-val">4.0%</span></div>
+            <div><span id="inclineValue" class="impulse-val">5.0%</span></div>
             <div class="impulse-btns">
               <button id="btnIncMinus" class="btn" aria-label="Уменьшить наклон">−</button>
               <button id="btnIncPlus" class="btn" aria-label="Увеличить наклон">+</button>
@@ -153,9 +153,16 @@
         </div>
       </div>
 
-      <!-- Управление режимом и запуском -->
+      <!-- Контекст сегодняшнего дня + Старт -->
       <div class="card">
         <div id="modeSelectorBox">
+          <div class="card-title" style="margin-bottom: 6px;">Контекст сегодняшней тренировки</div>
+          <div class="seg-control-3">
+            <button id="ctxPostStrengthBtn" type="button" class="seg-btn active" data-ctx="post_strength">После силовой</button>
+            <button id="ctxCardioOnlyBtn" type="button" class="seg-btn" data-ctx="cardio_only">Отдельно кардио</button>
+            <button id="ctxPreSaunaBtn" type="button" class="seg-btn" data-ctx="pre_sauna">+ Хаммам</button>
+          </div>
+
           <div class="seg-control">
             <button id="modeFreeBtn" type="button" class="seg-btn active">Свободный FatMax</button>
             <button id="modeProgramBtn" type="button" class="seg-btn">По программе</button>
@@ -192,7 +199,110 @@
       </div>
     </section>
 
-    <!-- ВКЛАДКА 2: ПРОГРАММЫ -->
+    <!-- ВКЛАДКА 2: УМНЫЕ ВЕСЫ PICOOC -->
+    <section id="tab-picooc" class="tab-panel">
+      <div class="card">
+        <div class="row-between">
+          <div class="card-title" style="margin: 0;">Текущий состав тела (PICOOC)</div>
+          <span id="picoocLatestDate" class="muted-note">—</span>
+        </div>
+        <div class="row-between" style="margin-top: 8px;">
+          <div class="row" style="align-items: baseline;">
+            <span id="picoocHeroWeight" class="picooc-hero-weight">108.0</span>
+            <span class="hr-unit">кг</span>
+          </div>
+          <span id="picoocDeltaPill" class="delta-pill">—</span>
+        </div>
+
+        <div class="hero-stats-strip">
+          <div class="stat-cell">
+            <div id="picoocStatFatPct" class="stat-val">—</div>
+            <div class="stat-lbl">Жир %</div>
+          </div>
+          <div class="stat-cell">
+            <div id="picoocStatFatKg" class="stat-val">—</div>
+            <div class="stat-lbl">Жир, кг</div>
+          </div>
+          <div class="stat-cell">
+            <div id="picoocStatLeanKg" class="stat-val">—</div>
+            <div class="stat-lbl">Сухая, кг</div>
+          </div>
+          <div class="stat-cell">
+            <div id="picoocStatWater" class="stat-val">—</div>
+            <div class="stat-lbl">Вода %</div>
+          </div>
+        </div>
+        <div id="picoocSubMeta" class="hero-sub-meta">СООБ: — ккал • Автоматически обновляет вес для дорожки</div>
+      </div>
+
+      <!-- ИИ-анализатор скриншотов PICOOC -->
+      <div class="card">
+        <div class="card-title">ИИ-разбор скриншота PICOOC</div>
+        <div class="muted-note" style="margin-bottom: 10px;">
+          Сделайте скриншот экрана замера в приложении PICOOC — ИИ распознает цифры, отличит отёк/гликоген от жира и обновит ваш вес для расчёта ккал.
+        </div>
+
+        <input id="inpPicoocFile" type="file" accept="image/*" class="hidden" />
+        <div class="row wrap">
+          <button id="btnUploadPicooc" class="btn btn-primary btn-lg">Загрузить скриншот PICOOC</button>
+        </div>
+        <img id="picoocPreviewImg" class="picooc-preview-img hidden" alt="Превью PICOOC" />
+        <div id="picoocUploadStatus" class="muted-note" style="margin-top: 8px; text-align: center;"></div>
+
+        <!-- Карточка вердикта ИИ по весам -->
+        <div id="picoocAiResultCard" class="status-banner hidden" style="margin-top: 10px; border-color: rgba(16, 185, 129, 0.45);">
+          <div style="font-weight: 700; color: #6ee7b7; margin-bottom: 6px;" id="picoocAiVerdict">—</div>
+          <div style="font-size: 13px; margin-bottom: 8px;" id="picoocAiDetails">—</div>
+          <div style="font-size: 12px; color: #7dd3fc;" id="picoocAiPlan">—</div>
+        </div>
+
+        <button id="btnToggleManualPicooc" type="button" class="btn btn-sm" style="width: 100%; margin-top: 10px;">
+          + Ввести замер вручную (без скриншота)
+        </button>
+
+        <div id="manualPicoocForm" class="hidden" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);">
+          <div class="grid-2">
+            <div class="field">
+              <label for="inpManDate">Дата</label>
+              <input id="inpManDate" type="date" />
+            </div>
+            <div class="field">
+              <label for="inpManWeight">Вес (кг)</label>
+              <input id="inpManWeight" type="number" step="0.1" min="40" max="220" placeholder="107.5" />
+            </div>
+            <div class="field">
+              <label for="inpManFat">Жир (%)</label>
+              <input id="inpManFat" type="number" step="0.1" min="5" max="60" placeholder="27.5" />
+            </div>
+            <div class="field">
+              <label for="inpManWater">Вода (%)</label>
+              <input id="inpManWater" type="number" step="0.1" min="30" max="80" placeholder="53.5" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="inpManNote">Заметка (например: после бани / после дня рождения)</label>
+            <input id="inpManNote" type="text" placeholder="Утренний замер натощак" />
+          </div>
+          <button id="btnSaveManualPicooc" class="btn btn-success" style="width: 100%;">Сохранить замер</button>
+        </div>
+      </div>
+
+      <!-- Тренд веса -->
+      <div class="card">
+        <div class="card-title">График динамики веса</div>
+        <div class="chart-box" style="height: 128px;">
+          <canvas id="picoocChartCanvas"></canvas>
+        </div>
+      </div>
+
+      <!-- Журнал PICOOC -->
+      <div class="card">
+        <div class="card-title">Журнал замеров PICOOC</div>
+        <div id="picoocHistoryList"></div>
+      </div>
+    </section>
+
+    <!-- ВКЛАДКА 3: ПРОГРАММЫ -->
     <section id="tab-programs" class="tab-panel">
       <div class="card">
         <div class="card-title">Готовые программы</div>
@@ -271,7 +381,7 @@
       </div>
     </section>
 
-    <!-- ВКЛАДКА 3: ИСТОРИЯ -->
+    <!-- ВКЛАДКА 4: ИСТОРИЯ -->
     <section id="tab-history" class="tab-panel">
       <div class="card">
         <div class="row-between" style="margin-bottom: 10px;">
@@ -282,10 +392,28 @@
       </div>
     </section>
 
-    <!-- ВКЛАДКА 4: НАСТРОЙКИ -->
+    <!-- ВКЛАДКА 5: ПРОФИЛЬ И НАСТРОЙКИ -->
     <section id="tab-settings" class="tab-panel">
       <div class="card">
-        <div class="card-title">Параметры тела и зона FatMax</div>
+        <div class="card-title">Личное досье здоровья и рекомпозиции (вшито в ИИ)</div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="inpTargetKcal">Цель ккал / день</label>
+            <input id="inpTargetKcal" type="number" min="1400" max="4500" step="50" />
+          </div>
+          <div class="field">
+            <label for="inpTargetProtein">Цель белка (г/сут)</label>
+            <input id="inpTargetProtein" type="number" min="80" max="300" step="5" />
+          </div>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="inpBioDossier">Контекст для тренера и анализатора PICOOC (анализы, добавки, режим)</label>
+          <textarea id="inpBioDossier"></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Параметры тела и целевой коридор ЧСС</div>
         <div class="metrics-grid">
           <div class="field">
             <label for="inpAge">Возраст</label>
@@ -293,7 +421,7 @@
           </div>
           <div class="field">
             <label for="inpWeight">Вес (кг)</label>
-            <input id="inpWeight" type="number" min="35" max="220" />
+            <input id="inpWeight" type="number" step="0.1" min="35" max="220" />
           </div>
           <div class="field">
             <label for="inpRestHr">ЧСС покоя</label>
@@ -301,14 +429,14 @@
           </div>
         </div>
         <div id="karvonenPreview" class="status-banner" style="margin-bottom: 10px;">
-          Расчётная зона FatMax: —
+          Целевая зона: —
         </div>
 
         <label class="checkbox-row">
           <input type="checkbox" id="chkManualZone" />
-          <span>Задать границы пульса вручную</span>
+          <span>Свой коридор ЧСС (рекомендовано 122–138)</span>
         </label>
-        <div id="manualZoneFields" class="grid-2 hidden" style="margin-top: 6px;">
+        <div id="manualZoneFields" class="grid-2" style="margin-top: 6px;">
           <div class="field">
             <label for="inpZoneMin">Мин. ЧСС зоны</label>
             <input id="inpZoneMin" type="number" min="80" max="190" />
@@ -365,19 +493,21 @@
       </div>
 
       <div class="card">
-        <div class="card-title">ИИ-агент Gemini (Google AI Studio Free)</div>
+        <div class="card-title">ИИ-агент Gemini</div>
         <div class="field">
-          <label for="inpApiKey">API-ключ (хранится только на устройстве)</label>
+          <label for="inpApiKey">API-ключ Google AI Studio</label>
           <input id="inpApiKey" type="password" placeholder="AQ... или AIza..." autocomplete="off" />
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="selPrimaryModel">Основная модель</label>
+            <label for="selPrimaryModel">Приоритетная модель</label>
             <select id="selPrimaryModel">
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Gemini 4 Free)</option>
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Быстрая)</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Free / Pro)</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Флагман Flash)</option>
+              <option value="gemini-4-neon">gemini-4-neon (Pro-кредиты)</option>
+              <option value="gemini-4-argon">gemini-4-argon (Pro-кредиты)</option>
               <option value="gemini-3.6-flash">gemini-3.6-flash</option>
-              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
             </select>
           </div>
           <div class="field">
@@ -388,6 +518,9 @@
               <option value="energetic">Бодрый</option>
             </select>
           </div>
+        </div>
+        <div class="muted-note" style="margin-bottom: 10px;">
+          Совет: активируйте бонус $10/мес с аккаунта Google AI Pro в разделе Billing в AI Studio — тогда пропадут 503 ошибки и откроются Neon/Argon.
         </div>
         <div class="field">
           <label for="inpPeriodicSec">Плановый совет каждые (сек)</label>
@@ -405,11 +538,15 @@
   <nav class="bottom-nav">
     <button class="nav-btn active" data-tab="tab-workout">
       <svg class="nav-svg" viewBox="0 0 24 24"><path d="M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572" /></svg>
-      <span>Тренировка</span>
+      <span>Дорожка</span>
+    </button>
+    <button class="nav-btn" data-tab="tab-picooc">
+      <svg class="nav-svg" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2zM9 9a3 3 0 0 1 6 0M12 9l1.5 -1.5" /></svg>
+      <span>PICOOC</span>
     </button>
     <button class="nav-btn" data-tab="tab-programs">
       <svg class="nav-svg" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M5 6v.01M5 12v.01M5 18v.01" /></svg>
-      <span>Программы</span>
+      <span>Планы</span>
     </button>
     <button class="nav-btn" data-tab="tab-history">
       <svg class="nav-svg" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 7v5l3 3" /></svg>
@@ -417,10 +554,10 @@
     </button>
     <button class="nav-btn" data-tab="tab-settings">
       <svg class="nav-svg" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
-      <span>Настройки</span>
+      <span>Профиль</span>
     </button>
   </nav>
 
-  <script type="module" src="js/app.js?v=4"></script>
+  <script type="module" src="js/app.js?v=5"></script>
 </body>
 </html>
