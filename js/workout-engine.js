@@ -1,8 +1,9 @@
 /**
- * Движок тренировки на дорожке Impulse:
- * - Режим 'free': свободное удержание зоны FatMax
- * - Режим 'program': пошаговая программа (время + наклон + скорость) с предупреждением за 15с и Smart Guard
- * - Таймер стабилизации 90с после смены нагрузки
+ * Движок тренировки на дорожке Impulse (v2.1):
+ * - Режимы 'free' и 'program' с предупреждением за 15с и Smart Guard
+ * - Таймер стабилизации ЧСС 90с после смены нагрузки
+ * - Память последних советов внутри сессии + передача истории прошлых тренировок (прогрессия)
+ * - Замер восстановления пульса за 60 секунд после финиша (HRR-60 — маркер ЦНС и готовности к хаммаму)
  */
 
 import {
@@ -12,17 +13,30 @@ import {
   computeTreadmillMetrics,
   estimateFatShareByHr,
   HeartRateFilter,
-} from './physiology.js?v=5';
+} from './physiology.js?v=8';
 
 export class WorkoutEngine {
-  constructor({ getProfile, getApiConfig, audio, coach, onTick, onCoachAdvice, onCoachLoading, onFinish }) {
+  constructor({
+    getProfile,
+    getApiConfig,
+    getHistory,
+    audio,
+    coach,
+    onTick,
+    onCoachAdvice,
+    onCoachLoading,
+    onEnterRecovery,
+    onFinish,
+  }) {
     this.getProfile = getProfile;
     this.getApiConfig = getApiConfig;
+    this.getHistory = getHistory;
     this.audio = audio;
     this.coach = coach;
     this.onTick = onTick;
     this.onCoachAdvice = onCoachAdvice;
     this.onCoachLoading = onCoachLoading;
+    this.onEnterRecovery = onEnterRecovery;
     this.onFinish = onFinish;
 
     this.hrFilter = new HeartRateFilter();
@@ -32,7 +46,7 @@ export class WorkoutEngine {
 
   resetState() {
     const profile = this.getProfile();
-    this.status = 'idle'; // 'idle' | 'running' | 'paused'
+    this.status = 'idle'; // 'idle' | 'running' | 'paused' | 'recovery'
     this.mode = 'free'; // 'free' | 'program'
     this.program = null;
     this.stepIndex = 0;
@@ -40,7 +54,7 @@ export class WorkoutEngine {
     this.stepWarned15s = false;
     this.stepWarned3s = false;
 
-    this.incline = Number(profile.freeStartIncline) || 4.0;
+    this.incline = Number(profile.freeStartIncline) || 5.0;
     this.speed = Number(profile.freeStartSpeed) || 4.0;
 
     this.elapsedSec = 0;
@@ -49,15 +63,23 @@ export class WorkoutEngine {
     this.fatKcal = 0;
     this.hrSum = 0;
     this.hrSamplesCount = 0;
+    this.inclineSum = 0;
+    this.speedSum = 0;
     this.maxHr = 0;
-    this.baselineZoneHr = null; // для оценки кардиодрейфа
+    this.baselineZoneHr = null;
 
     this.stabilizationCooldownSec = 0;
     this.outOfZoneStreakSec = 0;
     this.lastAiCallElapsedSec = -999;
     this.lastTickMs = 0;
 
+    // Фаза замера восстановления HRR-60
+    this.recoveryRemainingSec = 0;
+    this.hrAtStop = 0;
+    this.finalizing = false;
+
     this.timeline = []; // { sec, hr, incline, speed }
+    this.recentAdvices = []; // последние 3 реплики ИИ за текущую тренировку
     this.latestAdvice = null;
     this.hrFilter.reset();
   }
@@ -74,7 +96,7 @@ export class WorkoutEngine {
       this.incline = Number(program.steps[0].incline);
       this.speed = Number(program.steps[0].speed);
     } else {
-      this.incline = Number(startIncline ?? profile.freeStartIncline) || 4.0;
+      this.incline = Number(startIncline ?? profile.freeStartIncline) || 5.0;
       this.speed = Number(startSpeed ?? profile.freeStartSpeed) || 4.0;
     }
 
@@ -103,8 +125,49 @@ export class WorkoutEngine {
     this._emitTick();
   }
 
+  /**
+   * Нажатие «Завершить»: если есть сигнал пульса — запускает 60-сек замер HRR-60,
+   * иначе сразу сохраняет тренировку.
+   */
   async stopAndFinish() {
-    if (this.status === 'idle') return null;
+    if (this.status === 'idle' || this.finalizing) return null;
+    if (this.status === 'recovery') {
+      return this.skipRecoveryAndFinalize();
+    }
+
+    const currentHr = this.hrFilter.getStats(Date.now()).current;
+    if (currentHr > 0 && this.elapsedSec >= 30) {
+      this.status = 'recovery';
+      this.recoveryRemainingSec = 60;
+      this.hrAtStop = currentHr;
+      this.incline = 0.0;
+      this.speed = 1.5;
+      this.lastTickMs = Date.now();
+
+      if (!this.ticker) {
+        this.ticker = setInterval(() => this._tick(), 1000);
+      }
+
+      this.onEnterRecovery?.();
+      this.audio.speak(
+        `Основная часть завершена, пульс ${currentHr}. Останови дорожку или иди очень медленно — замеряю восстановление пульса за шестьдесят секунд.`,
+        { cue: 'step' }
+      );
+      this._emitTick();
+      return null;
+    }
+
+    return this._finalizeWorkout({ skippedRecovery: true });
+  }
+
+  async skipRecoveryAndFinalize() {
+    if (this.status !== 'recovery' || this.finalizing) return null;
+    return this._finalizeWorkout({ skippedRecovery: true });
+  }
+
+  async _finalizeWorkout({ skippedRecovery = false } = {}) {
+    if (this.finalizing) return null;
+    this.finalizing = true;
     this.status = 'idle';
     if (this.ticker) {
       clearInterval(this.ticker);
@@ -113,27 +176,50 @@ export class WorkoutEngine {
 
     const profile = this.getProfile();
     const zones = computeHeartRateZones(profile);
+    const currentHr = this.hrFilter.getStats(Date.now()).current;
+
     const avgHr = this.hrSamplesCount > 0 ? Math.round(this.hrSum / this.hrSamplesCount) : 0;
+    const avgIncline = this.elapsedSec > 0 ? Math.round((this.inclineSum / this.elapsedSec) * 10) / 10 : this.incline;
+    const avgSpeed = this.elapsedSec > 0 ? Math.round((this.speedSum / this.elapsedSec) * 10) / 10 : this.speed;
     const zonePct = this.elapsedSec > 0 ? Math.round((this.inZoneSec / this.elapsedSec) * 100) : 0;
     const fatGrams = Math.round((this.fatKcal / 9) * 10) / 10;
 
+    let hrr60 = null;
+    let hrrVerdict = null;
+    if (!skippedRecovery && this.hrAtStop > 0 && currentHr > 0) {
+      hrr60 = Math.max(0, this.hrAtStop - currentHr);
+      hrrVerdict = classifyHrr60(hrr60);
+    }
+
+    const pastWorkouts = this._buildPastWorkoutsSummary();
+
     const summaryPayload = {
       mode: this.mode,
+      session_context: profile.sessionContext || 'post_strength',
       program_name: this.program?.name || 'Свободное жиросжигание',
       duration_min: Math.max(1, Math.round(this.elapsedSec / 60)),
       duration_sec: this.elapsedSec,
       avg_hr: avgHr,
       max_hr: this.maxHr,
+      avg_incline: avgIncline,
+      avg_speed: avgSpeed,
       zone_min: zones.zoneMin,
       zone_max: zones.zoneMax,
       zone_pct: zonePct,
       total_kcal: Math.round(this.totalKcal),
       fat_grams: fatGrams,
+      hr_at_stop: this.hrAtStop || null,
+      hr_after_60s: !skippedRecovery && currentHr > 0 ? currentHr : null,
+      hrr_60: hrr60,
+      hrr_verdict: hrrVerdict,
+      past_workouts: pastWorkouts,
       ai_calls: this.coach.callCount,
-      timeline: this.timeline,
     };
 
-    this.audio.speak('Тренировка завершена. Отличная работа, формирую итоговый разбор.', { cue: 'step' });
+    const spokenEnd = hrr60 !== null
+      ? `Замер окончен. Пульс снизился на ${hrr60} ударов. Формирую отчёт.`
+      : 'Тренировка сохранена, формирую итоговый разбор.';
+    this.audio.speak(spokenEnd, { cue: 'step' });
     this._emitTick();
 
     const aiSummary = await this.coach.requestWorkoutSummary(summaryPayload);
@@ -141,16 +227,15 @@ export class WorkoutEngine {
       id: `w_${Date.now()}`,
       createdAt: new Date().toISOString(),
       ...summaryPayload,
+      timeline: this.timeline,
       aiSummary,
     };
 
+    this.finalizing = false;
     this.onFinish?.(fullRecord);
     return fullRecord;
   }
 
-  /**
-   * Поступление сырого пульса от BLE или симулятора.
-   */
   pushRawHeartRate(rawHr, nowMs = Date.now()) {
     const smoothed = this.hrFilter.push(rawHr, nowMs);
     if (smoothed && this.status !== 'running') {
@@ -159,9 +244,6 @@ export class WorkoutEngine {
     return smoothed;
   }
 
-  /**
-   * Ручное изменение наклона или скорости (на дорожке Impulse + нажатие кнопки в приложении).
-   */
   adjustLoad({ inclineDelta = 0, speedDelta = 0, setIncline = null, setSpeed = null, fromCoach = false }) {
     const profile = this.getProfile();
     const nextInc = setIncline !== null ? Number(setIncline) : this.incline + inclineDelta;
@@ -182,8 +264,7 @@ export class WorkoutEngine {
     this.incline = Number(clampedInc.toFixed(1));
     this.speed = Number(clampedSpd.toFixed(1));
 
-    if (changed) {
-      // Включаем 90с окно физиологической адаптации ЧСС
+    if (changed && this.status === 'running') {
       this.stabilizationCooldownSec = 90;
       this.outOfZoneStreakSec = 0;
       if (fromCoach && this.latestAdvice) {
@@ -194,9 +275,6 @@ export class WorkoutEngine {
     this._emitTick();
   }
 
-  /**
-   * Быстрая реакция пользователя: «Легко» / «Тяжело» / «Спросить тренера».
-   */
   sendQuickFeedback(kind) {
     if (this.status !== 'running') return;
     const eventMap = {
@@ -208,6 +286,10 @@ export class WorkoutEngine {
   }
 
   _tick() {
+    if (this.status === 'recovery') {
+      this._tickRecovery();
+      return;
+    }
     if (this.status !== 'running') return;
 
     const now = Date.now();
@@ -221,6 +303,9 @@ export class WorkoutEngine {
 
     for (let s = 0; s < dt; s += 1) {
       this.elapsedSec += 1;
+      this.inclineSum += this.incline;
+      this.speedSum += this.speed;
+
       if (this.stabilizationCooldownSec > 0) {
         this.stabilizationCooldownSec -= 1;
       }
@@ -237,19 +322,16 @@ export class WorkoutEngine {
         }
       }
 
-      // Калории по ACSM Walking Equation
       const tm = computeTreadmillMetrics(this.speed, this.incline, profile.weightKg);
       const kcalSec = tm.kcalPerMin / 60;
       this.totalKcal += kcalSec;
       this.fatKcal += kcalSec * estimateFatShareByHr(hr, zones);
 
-      // Логика интервальных шагов
       if (this.mode === 'program' && this.program?.steps?.length > 0) {
         this._advanceProgramSecond();
       }
     }
 
-    // Сохраняем точки для графика каждые 5 секунд
     if (this.timeline.length === 0 || this.elapsedSec - this.timeline[this.timeline.length - 1].sec >= 5) {
       this.timeline.push({
         sec: this.elapsedSec,
@@ -259,9 +341,21 @@ export class WorkoutEngine {
       });
     }
 
-    // Контроль выхода из зоны жиросжигания
     this._evaluateZoneAndCoach(hr, hrStats, zones);
     this._emitTick();
+  }
+
+  _tickRecovery() {
+    const now = Date.now();
+    const dt = Math.max(1, Math.min(3, Math.round((now - this.lastTickMs) / 1000)));
+    this.lastTickMs = now;
+
+    this.recoveryRemainingSec = Math.max(0, this.recoveryRemainingSec - dt);
+    this._emitTick();
+
+    if (this.recoveryRemainingSec <= 0) {
+      this._finalizeWorkout({ skippedRecovery: false });
+    }
   }
 
   _advanceProgramSecond() {
@@ -304,7 +398,6 @@ export class WorkoutEngine {
         );
         this._triggerCoach('STEP_CHANGED', { force: false });
       } else {
-        // Финал программы
         this.stopAndFinish();
       }
     }
@@ -320,7 +413,6 @@ export class WorkoutEngine {
       this.outOfZoneStreakSec = 0;
     }
 
-    // 1. Экстренная перегрузка (> highLimit) — предупреждаем даже во время cooldown
     if (hr > zones.highLimit && this.outOfZoneStreakSec >= 20) {
       if (this.elapsedSec - this.lastAiCallElapsedSec >= 60) {
         this._triggerCoach('HR_OVERLOAD', { force: true });
@@ -328,13 +420,11 @@ export class WorkoutEngine {
       }
     }
 
-    // 2. Устойчивый выход из зоны FatMax вне окна адаптации (90с)
     if (
       this.stabilizationCooldownSec <= 0 &&
       this.outOfZoneStreakSec >= 40 &&
       this.elapsedSec - this.lastAiCallElapsedSec >= 90
     ) {
-      // Не дёргаем, если пульс уже быстро возвращается к зоне
       const movingTowardZone =
         (hr < zones.zoneMin && hrStats.slope30s >= 2.5) ||
         (hr > zones.zoneMax && hrStats.slope30s <= -2.5);
@@ -345,10 +435,22 @@ export class WorkoutEngine {
       }
     }
 
-    // 3. Плановый чек-ин тренера (раз в 4 минуты)
     if (this.elapsedSec >= 90 && this.elapsedSec - this.lastAiCallElapsedSec >= periodicSec) {
       this._triggerCoach('PERIODIC_COACH', { force: false });
     }
+  }
+
+  _buildPastWorkoutsSummary() {
+    const list = this.getHistory ? this.getHistory() : [];
+    return (list || []).slice(0, 4).map((w) => ({
+      date: String(w.createdAt || '').slice(0, 10),
+      duration_min: w.duration_min,
+      avg_hr: w.avg_hr,
+      avg_incline: w.avg_incline ?? null,
+      avg_speed: w.avg_speed ?? null,
+      zone_pct: w.zone_pct,
+      hrr_60: w.hrr_60 ?? null,
+    }));
   }
 
   async _triggerCoach(event, { force = false } = {}) {
@@ -388,6 +490,8 @@ export class WorkoutEngine {
       kcal_per_min: Math.round(tm.kcalPerMin * 10) / 10,
       stabilization_cooldown_sec: this.stabilizationCooldownSec,
       current_step: currentStep ? `${currentStep.label} (осталось ${Math.ceil(stepRemainingSec / 60)} мин)` : 'свободный режим',
+      recent_session_advices: this.recentAdvices,
+      past_workouts: this._buildPastWorkoutsSummary(),
       limits: {
         inclineStep: profile.inclineStep,
         inclineMin: profile.inclineMin,
@@ -413,6 +517,19 @@ export class WorkoutEngine {
       applied:
         advice.suggested_incline === this.incline && advice.suggested_speed === this.speed,
     };
+
+    // Запоминаем последние 3 реплики, чтобы ИИ не повторялся внутри тренировки
+    this.recentAdvices = [
+      ...this.recentAdvices.slice(-2),
+      {
+        at_min: context.elapsed_min,
+        action: enriched.action,
+        incline: enriched.suggested_incline,
+        speed: enriched.suggested_speed,
+        said: enriched.voice_text,
+      },
+    ];
+
     this.latestAdvice = enriched;
     this.onCoachAdvice?.(enriched);
 
@@ -461,6 +578,11 @@ export class WorkoutEngine {
       totalKcal: Math.round(this.totalKcal),
       fatGrams: Math.round((this.fatKcal / 9) * 10) / 10,
       stabilizationCooldownSec: this.stabilizationCooldownSec,
+      recoveryRemainingSec: this.recoveryRemainingSec,
+      hrAtStop: this.hrAtStop,
+      hrrLiveDrop: this.status === 'recovery' && this.hrAtStop > 0 && hrStats.current > 0
+        ? this.hrAtStop - hrStats.current
+        : 0,
       currentStep,
       nextStep,
       stepIndex: this.stepIndex,
@@ -472,4 +594,14 @@ export class WorkoutEngine {
       lastModel: this.coach.lastModelUsed,
     });
   }
+}
+
+export function classifyHrr60(dropBpm) {
+  if (dropBpm >= 20) {
+    return 'Отличное восстановление ЦНС (≥20 уд/мин — в хаммам можно)';
+  }
+  if (dropBpm >= 13) {
+    return 'Нормальное восстановление (13–19 уд/мин — пейте воду, парная умеренно)';
+  }
+  return 'Замедленное восстановление (<13 уд/мин — утомление ЦНС или дефицит воды, хаммам лучше отложить)';
 }

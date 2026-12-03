@@ -2,21 +2,23 @@
  * Точка входа UI, тактильного отклика, анализатора PICOOC и персонального био-профиля (v2.0).
  */
 
-import { AudioWakeManager } from './audio-wake.js?v=5';
-import { BleHeartRateClient } from './ble-hr.js?v=5';
-import { drawHeartRateChart } from './chart.js?v=5';
-import { GeminiCoachClient } from './gemini-coach.js?v=5';
-import { computeHeartRateZones } from './physiology.js?v=5';
+import { AudioWakeManager } from './audio-wake.js?v=8';
+import { BleHeartRateClient } from './ble-hr.js?v=8';
+import { drawHeartRateChart } from './chart.js?v=8';
+import { GeminiCoachClient } from './gemini-coach.js?v=8';
+import { computeHeartRateZones } from './physiology.js?v=8';
 import {
   compressImageToBase64,
   computeBodyCompBreakdown,
   drawWeightChart,
-} from './picooc.js?v=5';
+} from './picooc.js?v=8';
 import {
   addPicoocRecord,
   appendHistoryRecord,
   clearHistory,
   deletePicoocRecord,
+  exportAllData,
+  importAllData,
   loadApiConfig,
   loadHistory,
   loadPicoocRecords,
@@ -26,8 +28,8 @@ import {
   saveLastBleInfo,
   saveProfile,
   savePrograms,
-} from './storage.js?v=5';
-import { WorkoutEngine } from './workout-engine.js?v=5';
+} from './storage.js?v=8';
+import { WorkoutEngine } from './workout-engine.js?v=8';
 
 let profile = loadProfile();
 let apiConfig = loadApiConfig();
@@ -68,6 +70,7 @@ const ble = new BleHeartRateClient({
 const engine = new WorkoutEngine({
   getProfile: () => profile,
   getApiConfig: () => apiConfig,
+  getHistory: () => history,
   audio,
   coach,
   onTick: (snapshot) => renderWorkoutTick(snapshot),
@@ -78,6 +81,10 @@ const engine = new WorkoutEngine({
       activeFeedbackBtn.classList.remove('is-loading');
       activeFeedbackBtn = null;
     }
+  },
+  onEnterRecovery: () => {
+    ble.setDemoLoad({ incline: 0, speed: 1.5, weightKg: profile.weightKg });
+    showToast('⏱ Замер восстановления ЧСС (60 сек)…');
   },
   onFinish: (record) => {
     audio.releaseWakeLock();
@@ -369,6 +376,16 @@ function bindWorkoutControls() {
     }
   });
 
+  $('btnSkipRecovery').addEventListener('click', async () => {
+    const btn = $('btnSkipRecovery');
+    btn.classList.add('is-loading');
+    try {
+      await engine.skipRecoveryAndFinalize();
+    } finally {
+      btn.classList.remove('is-loading');
+    }
+  });
+
   $('btnIncMinus').addEventListener('click', () => {
     engine.adjustLoad({ inclineDelta: -profile.inclineStep });
     ble.setDemoLoad({ incline: engine.incline, speed: engine.speed });
@@ -426,13 +443,26 @@ function bindWorkoutControls() {
 }
 
 function renderWorkoutTick(s) {
-  const isActive = s.status === 'running' || s.status === 'paused';
+  const isRunningOrPaused = s.status === 'running' || s.status === 'paused';
+  const isRecovery = s.status === 'recovery';
+  const isActive = isRunningOrPaused || isRecovery;
 
   $('modeSelectorBox').classList.toggle('hidden', isActive);
   $('btnStartWorkout').classList.toggle('hidden', isActive);
-  $('btnPauseWorkout').classList.toggle('hidden', !isActive);
-  $('btnStopWorkout').classList.toggle('hidden', !isActive);
+  $('btnPauseWorkout').classList.toggle('hidden', !isRunningOrPaused);
+  $('btnStopWorkout').classList.toggle('hidden', !isRunningOrPaused);
   if (s.status === 'running') $('btnPauseWorkout').textContent = 'Пауза';
+
+  $('recoveryBanner').classList.toggle('hidden', !isRecovery);
+  if (isRecovery) {
+    $('recoveryTimer').textContent = formatMMSS(s.recoveryRemainingSec || 0);
+    const drop = s.hrrLiveDrop || 0;
+    const sign = drop > 0 ? '−' : '+';
+    $('recoveryDropLabel').textContent =
+      s.hr > 0 && s.hrAtStop > 0
+        ? `Финиш: ${s.hrAtStop} → Сейчас: ${s.hr} (${sign}${Math.abs(drop)} уд/мин)`
+        : 'Остановитесь и дышите спокойно…';
+  }
 
   $('btnFeedbackEasy').disabled = s.status !== 'running';
   $('btnFeedbackHard').disabled = s.status !== 'running';
@@ -528,6 +558,13 @@ function renderCoachAdvice(advice) {
 function renderSummary(record) {
   $('summaryCard').classList.remove('hidden');
   $('summaryHeadline').textContent = record.aiSummary?.headline || 'Тренировка завершена';
+  const hrrBadge = $('summaryHrrBadge');
+  if (record.hrr_60 != null) {
+    hrrBadge.classList.remove('hidden');
+    hrrBadge.textContent = `Восстановление за 60с (HRR-60): −${record.hrr_60} уд/мин • ${record.hrr_verdict || ''}`;
+  } else {
+    hrrBadge.classList.add('hidden');
+  }
   $('summaryAnalysis').textContent = record.aiSummary?.analysis || '';
   $('summaryTip').textContent = record.aiSummary?.next_workout_tip || '';
 }
@@ -899,7 +936,7 @@ function renderHistoryList() {
         <span class="muted-note">${dt}</span>
       </div>
       <div class="muted-note" style="margin: 6px 0;">
-        ${item.duration_min} мин • Ср. ЧСС ${item.avg_hr} (макс ${item.max_hr}) • Зона ${item.zone_pct}% • ${item.total_kcal} ккал (${item.fat_grams} г жира)
+        ${item.duration_min} мин • Ср. ЧСС ${item.avg_hr} (макс ${item.max_hr}) • Зона ${item.zone_pct}%${item.hrr_60 != null ? ` • HRR-60: −${item.hrr_60}` : ''} • ${item.total_kcal} ккал (${item.fat_grams} г жира)
       </div>
       ${item.aiSummary?.analysis ? `<div style="font-size: 13px;">${escapeHtml(item.aiSummary.analysis)}</div>` : ''}
     `;
@@ -1054,6 +1091,86 @@ function bindSettingsControls() {
     setTimeout(() => {
       $('settingsSavedMsg').textContent = '';
     }, 2500);
+  });
+
+  $('btnExportBackup').addEventListener('click', async () => {
+    try {
+      const dump = exportAllData();
+      const jsonStr = JSON.stringify(dump, null, 2);
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const fileName = `impulse-fatburn-backup-${dateTag}.json`;
+
+      // На iPhone открываем системное меню «Поделиться → Сохранить в Файлы / Избранное Telegram»
+      const fileObj = new File([jsonStr], fileName, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [fileObj] })) {
+        await navigator.share({
+          files: [fileObj],
+          title: 'Резервная копия Impulse FatBurn',
+        });
+      } else {
+        const blob = new Blob([jsonStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+      }
+
+      $('backupStatusMsg').textContent = `✓ Резервная копия сформирована (${dateTag}).`;
+      $('backupStatusMsg').style.color = '#6ee7b7';
+      showToast('⬇ Бэкап готов');
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      $('backupStatusMsg').textContent = `✕ Ошибка экспорта: ${err?.message || err}`;
+      $('backupStatusMsg').style.color = '#fca5a5';
+    }
+  });
+
+  $('btnImportBackup').addEventListener('click', () => {
+    $('inpImportBackupFile').value = '';
+    $('inpImportBackupFile').click();
+  });
+
+  $('inpImportBackupFile').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        importAllData(parsed);
+
+        profile = loadProfile();
+        apiConfig = loadApiConfig();
+        programs = loadPrograms();
+        history = loadHistory();
+        picoocRecords = loadPicoocRecords();
+        selectedProgramId = programs[0]?.id || null;
+
+        audio.setPreferences(profile);
+        syncSessionContextUI();
+        populateSettingsForm();
+        renderProgramsList();
+        renderHistoryList();
+        renderPicoocAll();
+        updateSelectedProgramUI();
+        if (engine.status === 'idle') {
+          engine.resetState();
+          renderWorkoutTick(buildIdleSnapshot());
+        }
+
+        $('backupStatusMsg').textContent = `✓ База восстановлена: тренировок ${history.length}, замеров PICOOC ${picoocRecords.length}.`;
+        $('backupStatusMsg').style.color = '#6ee7b7';
+        showToast('✓ Данные успешно восстановлены');
+      } catch (err) {
+        $('backupStatusMsg').textContent = `✕ Ошибка чтения файла: ${err?.message || err}`;
+        $('backupStatusMsg').style.color = '#fca5a5';
+      }
+    };
+    reader.readAsText(file, 'utf-8');
   });
 }
 

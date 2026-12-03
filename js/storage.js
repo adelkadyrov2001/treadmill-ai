@@ -142,6 +142,21 @@ export const DEFAULT_PROGRAMS = [
     ],
   },
   {
+    id: 'preset_hour_fatburn_60',
+    name: 'Часовое жиросжигание: Горка 60 мин (122–138)',
+    description: '60 мин (~580 ккал): волна уклонов 5–8% с разгрузкой икр на экваторе и защитой от кардиодрейфа во 2-й половине.',
+    isBuiltin: true,
+    steps: [
+      { label: 'Плавный вход (суставы)', durationMin: 5, incline: 2.0, speed: 3.8 },
+      { label: 'Выход в зону 122–138', durationMin: 7, incline: 5.0, speed: 4.0 },
+      { label: 'Рабочий подъём 1', durationMin: 12, incline: 7.0, speed: 4.0 },
+      { label: 'Разгрузка голеней', durationMin: 4, incline: 4.0, speed: 4.1 },
+      { label: 'Рабочий подъём 2 (пик)', durationMin: 12, incline: 8.0, speed: 4.0 },
+      { label: 'Плато с учётом кардиодрейфа', durationMin: 14, incline: 6.0, speed: 4.0 },
+      { label: 'Плавная заминка', durationMin: 6, incline: 1.0, speed: 3.4 },
+    ],
+  },
+  {
     id: 'preset_steady_fatmax',
     name: 'Отдельное кардио: Горка 45 мин',
     description: 'Длительная аэробная сессия в выходной день для расхода ~480 ккал без ударной нагрузки.',
@@ -224,10 +239,11 @@ export function loadPrograms() {
   if (!Array.isArray(saved) || saved.length === 0) {
     return cloneCompat(DEFAULT_PROGRAMS);
   }
-  // Добавляем новый встроенный пресет «После силовой», если его ещё не было
-  const hasPostStrength = saved.some((p) => p.id === 'preset_post_strength_z2');
-  if (!hasPostStrength) {
-    const updated = [cloneCompat(DEFAULT_PROGRAMS[0]), ...saved];
+  // Автоматически добавляем любые новые встроенные пресеты, не затирая пользовательские программы
+  const existingIds = new Set(saved.map((p) => p.id));
+  const missingBuiltins = DEFAULT_PROGRAMS.filter((p) => !existingIds.has(p.id)).map((p) => cloneCompat(p));
+  if (missingBuiltins.length > 0) {
+    const updated = [...missingBuiltins, ...saved];
     safeSet(STORAGE_KEYS.PROGRAMS, updated);
     return updated;
   }
@@ -285,4 +301,48 @@ export function saveLastBleInfo(info) {
 
 export function loadLastBleInfo() {
   return safeGet(STORAGE_KEYS.LAST_DEVICE, null);
+}
+
+/**
+ * Полный экспорт всех данных приложения в JSON-объект для сохранения в «Файлы» iPhone.
+ */
+export function exportAllData() {
+  return {
+    backupFormat: 'impulse_fatburn_backup_v2_1',
+    exportedAt: new Date().toISOString(),
+    profile: loadProfile(),
+    apiConfig: loadApiConfig(),
+    programs: loadPrograms(),
+    history: loadHistory(),
+    picoocRecords: loadPicoocRecords(),
+  };
+}
+
+/**
+ * Восстановление всех данных из файла резервной копии (.json).
+ */
+export function importAllData(payload) {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Некорректный формат файла бэкапа.');
+  }
+  if (!payload.profile && !Array.isArray(payload.history) && !Array.isArray(payload.picoocRecords)) {
+    throw new Error('В файле не найдены данные приложения Impulse FatBurn.');
+  }
+
+  if (payload.profile && typeof payload.profile === 'object') {
+    saveProfile(payload.profile);
+  }
+  if (payload.apiConfig && typeof payload.apiConfig === 'object') {
+    saveApiConfig(payload.apiConfig);
+  }
+  if (Array.isArray(payload.programs) && payload.programs.length > 0) {
+    savePrograms(payload.programs);
+  }
+  if (Array.isArray(payload.history)) {
+    safeSet(STORAGE_KEYS.HISTORY, payload.history.slice(0, 80));
+  }
+  if (Array.isArray(payload.picoocRecords)) {
+    safeSet(STORAGE_KEYS.PICOOC, payload.picoocRecords.slice(0, 80));
+  }
+  return true;
 }

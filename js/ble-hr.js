@@ -3,7 +3,7 @@
  * + встроенный физиологический симулятор «Демо-пульс» для проверки дома без зала.
  */
 
-import { computeTreadmillMetrics } from './physiology.js?v=5';
+import { computeTreadmillMetrics } from './physiology.js?v=8';
 
 const HR_SERVICE_NAME = 'heart_rate';
 const HR_SERVICE_UUID = 0x180d;

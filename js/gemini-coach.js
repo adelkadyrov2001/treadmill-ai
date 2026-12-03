@@ -236,7 +236,10 @@ export class GeminiCoachClient {
       'Ты спортивный физиолог и персональный наставник пользователя.',
       `Контекст пользователя: ${profile.bioDossier || ''}`,
       `Текущий вес: ${profile.weightKg || 108} кг, ориентир питания: ${profile.targetKcalDay || 2150} ккал и ${profile.targetProteinG || 170} г белка.`,
-      'Сделай краткий, конкретный разбор завершённой ходьбы на дорожке (с цифрами, оценкой удержания Зоны 2 122–138 уд/мин и советом по восстановлению/воде/белку без призывов резко урезать еду).',
+      'Сделай краткий, конкретный разбор завершённой ходьбы на дорожке:',
+      '1) Удержание Зоны 2 (122–138 уд/мин), средний уклон/скорость и сравнение с past_workouts (растёт ли выносливость: например, держится ли более низкий пульс на том же наклоне).',
+      '2) Если передан hrr_60 (падение пульса за 60 сек после финиша): оцени состояние ЦНС и водно-солевого баланса (>=20 отлично, можно в хаммам; 13–19 умеренно; <13 утомление/обезвоживание — парную отложить).',
+      '3) Дай спокойный совет по воде/магнию/белку без призывов резко урезать еду.',
     ].join('\n');
 
     const attempts = buildAttemptPlan(config.primaryModel || 'gemini-4-hydrogen');
@@ -312,8 +315,9 @@ export class GeminiCoachClient {
           systemInstruction,
           multimodalInput,
           PICOOC_RESPONSE_SCHEMA,
-          'medium',
-          22000
+          'low',
+          25000,
+          4096
         );
         return { ...parsed, source: item.model };
       } catch (err) {
@@ -325,14 +329,23 @@ export class GeminiCoachClient {
     throw lastErr || new Error('Не удалось распознать скриншот PICOOC.');
   }
 
-  async _callStructured(apiKey, model, systemInstruction, inputPayload, schema, thinkingLevel = 'low', timeoutMs = 12000) {
+  async _callStructured(
+    apiKey,
+    model,
+    systemInstruction,
+    inputPayload,
+    schema,
+    thinkingLevel = 'low',
+    timeoutMs = 12000,
+    maxOutputTokens = 2048
+  ) {
     const body = {
       model,
       system_instruction: systemInstruction,
       input: inputPayload,
       generation_config: {
         thinking_level: thinkingLevel,
-        max_output_tokens: 900,
+        max_output_tokens: maxOutputTokens,
       },
       response_format: {
         type: 'text',
@@ -422,7 +435,9 @@ function isFallbackEligibleError(err) {
     msg.includes('overloaded') ||
     msg.includes('not available on the Free tier') ||
     msg.includes('billing') ||
-    msg.includes('Таймаут')
+    msg.includes('Таймаут') ||
+    msg.includes('Пустой ответ') ||
+    msg.includes('Ответ ИИ обрезан')
   );
 }
 
@@ -455,8 +470,9 @@ function buildCoachSystemPrompt(profile = {}, coachStyle = 'balanced') {
     'Правила управления нагрузкой:',
     '1. Целевой коридор аэробного жиросжигания задан в zone_min..zone_max (базово 122–138 уд/мин). Учитывай инерцию ЧСС 60–90 секунд после смены уклона.',
     '2. При весе ~105–108 кг даже умеренный уклон 6–9% на скорости 3.8–4.2 км/ч даёт высокий расход калорий без ударной нагрузки на колени и связки. Корректируй в первую очередь наклон на 1–2% (шаг incline_step).',
-    '3. Никогда не мотивируй через чувство вины за вес или «отработку еды» — фокус на спокойном окислении жиров, чувствительности к инсулину и сохранении силовых.',
-    '4. Пиши voice_text естественно для русской голосовой озвучки: 1–2 коротких предложения без символов %, слэшей и скобок (например: «наклон семь, скорость четыре»).',
+    '3. Смотри в recent_session_advices (твои последние реплики за эту сессию): НИКОГДА не повторяй дословно те же фразы и не дёргай туда-сюда наклон, который только что меняли. Если в past_workouts есть прошлые тренировки — при случае коротко отметь прогресс выносливости.',
+    '4. Никогда не мотивируй через чувство вины за вес или «отработку еды» — фокус на спокойном окислении жиров, чувствительности к инсулину и сохранении силовых.',
+    '5. Пиши voice_text естественно для русской голосовой озвучки: 1–2 коротких предложения без символов %, слэшей и скобок (например: «наклон семь, скорость четыре»).',
   ].join('\n');
 }
 
@@ -494,12 +510,32 @@ export function extractInteractionText(data) {
 }
 
 function parseJsonRobust(text) {
-  const cleaned = text
+  let cleaned = String(text || '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  return JSON.parse(cleaned);
+
+  // Вырезаем внешний JSON-объект { ... }, если вокруг оказался лишний текст
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+  }
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // 1. Убираем висячие запятые перед } или ] (в iOS WebKit они дают "Property name must be a string literal")
+    let repaired = cleaned.replace(/,(\s*[}\]])/g, '$1');
+    // 2. Оборачиваем в кавычки незакавыченные имена ключей вида { weight_kg: 108 }
+    repaired = repaired.replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)/g, '$1"$2"$3');
+    try {
+      return JSON.parse(repaired);
+    } catch (err2) {
+      throw new Error(`Ответ ИИ обрезан или повреждён (${err2?.message || err2}). Попробуйте нажать ещё раз.`);
+    }
+  }
 }
 
 function normalizeAdvice(raw, ctx) {
@@ -605,11 +641,16 @@ export function buildOfflineAdvice(ctx) {
 }
 
 function buildOfflineSummary(ctx) {
+  const hrrText = ctx.hrr_60 != null
+    ? ` Восстановление HRR-60: −${ctx.hrr_60} уд/мин (${ctx.hrr_verdict}).`
+    : '';
   return {
     headline: `Сессия завершена: ${ctx.duration_min} мин`,
-    analysis: `Средний пульс ${ctx.avg_hr} уд/мин, удержание зоны ${ctx.zone_min}–${ctx.zone_max}: ${ctx.zone_pct}% времени. Расход при текущем весе: ${ctx.total_kcal} ккал (~${ctx.fat_grams} г жира).`,
+    analysis: `Средний пульс ${ctx.avg_hr} уд/мин (наклон ~${ctx.avg_incline ?? '—'}%), в зоне ${ctx.zone_min}–${ctx.zone_max}: ${ctx.zone_pct}% времени. Расход: ${ctx.total_kcal} ккал (~${ctx.fat_grams} г жира).${hrrText}`,
     next_workout_tip:
-      'Восполните воду и электролиты (магний), закройте норму белка 160–180 г без резкого урезания калорий.',
+      ctx.hrr_60 !== null && ctx.hrr_60 < 13
+        ? 'Пульс восстанавливается медленно: воздержитесь сегодня от хаммама, восполните воду и магний, закройте 160–180 г белка.'
+        : 'Восполните воду и электролиты (магний), закройте норму белка 160–180 г без резкого урезания калорий.',
     source: 'offline',
   };
 }

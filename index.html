@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Impulse FatBurn AI — Персональный тренер</title>
-  <link rel="stylesheet" href="css/styles.css?v=5" />
+  <link rel="stylesheet" href="css/styles.css?v=8" />
 </head>
 <body ontouchstart="">
   <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
@@ -14,7 +14,7 @@
   <header class="app-header">
     <div class="brand-title">
       <span>Impulse FatBurn</span>
-      <span class="version-tag">v2.0</span>
+      <span class="version-tag">v2.3</span>
     </div>
     <button id="bleStatusPill" type="button" class="ble-pill" title="Нажмите для настройки датчика">
       Датчик не подключён
@@ -103,6 +103,23 @@
           <div id="stepProgressFill" class="progress-fill"></div>
         </div>
         <div id="nextStepPreview" class="muted-note">Далее: —</div>
+      </div>
+
+      <!-- 60-секундный замер восстановления HRR-60 (показывается только после нажатия Завершить) -->
+      <div id="recoveryBanner" class="card hidden" style="border-color: rgba(16, 185, 129, 0.55); background: linear-gradient(180deg, rgba(16, 185, 129, 0.14) 0%, var(--surface) 100%);">
+        <div class="row-between">
+          <div>
+            <div class="card-title" style="color: #6ee7b7; margin-bottom: 2px;">Замер восстановления ЦНС (HRR-60)</div>
+            <div id="recoveryDropLabel" style="font-size: 16px; font-weight: 700;">Остановитесь и дышите спокойно…</div>
+          </div>
+          <div id="recoveryTimer" class="step-timer" style="color: #10b981;">01:00</div>
+        </div>
+        <div class="muted-note" style="margin: 6px 0 10px;">
+          Сброс ≥20 уд/мин за минуту — ЦНС свежая, можно в хаммам; &lt;13 уд/мин — утомление или обезвоживание.
+        </div>
+        <button id="btnSkipRecovery" type="button" class="btn btn-sm" style="width: 100%;">
+          Пропустить замер и сохранить сразу
+        </button>
       </div>
 
       <!-- Карточка ИИ-тренера -->
@@ -194,6 +211,7 @@
           <button id="btnCloseSummary" class="btn btn-sm">Скрыть</button>
         </div>
         <h3 id="summaryHeadline" style="margin: 8px 0 6px; font-size: 18px;">—</h3>
+        <div id="summaryHrrBadge" class="status-banner hidden" style="margin-bottom: 8px; color: #6ee7b7;"></div>
         <p id="summaryAnalysis" style="margin: 0 0 8px; font-size: 14px;"></p>
         <p id="summaryTip" class="muted-note" style="margin: 0; color: #7dd3fc;"></p>
       </div>
@@ -532,6 +550,19 @@
 
       <button id="btnSaveSettings" class="btn btn-success btn-lg">Сохранить настройки</button>
       <div id="settingsSavedMsg" class="muted-note" style="text-align: center;"></div>
+
+      <div class="card">
+        <div class="card-title">Резервная копия базы (тренировки + PICOOC + профиль)</div>
+        <div class="muted-note" style="margin-bottom: 10px;">
+          Сохраняйте файл `.json` в «Файлы» iPhone, чтобы не потерять историю при переустановке Bluefy.
+        </div>
+        <input id="inpImportBackupFile" type="file" accept=".json,application/json" class="hidden" />
+        <div class="grid-2">
+          <button id="btnExportBackup" type="button" class="btn btn-sm btn-primary">Скачать бэкап</button>
+          <button id="btnImportBackup" type="button" class="btn btn-sm">Восстановить</button>
+        </div>
+        <div id="backupStatusMsg" class="muted-note" style="margin-top: 8px;"></div>
+      </div>
     </section>
   </main>
 
@@ -558,6 +589,6 @@
     </button>
   </nav>
 
-  <script type="module" src="js/app.js?v=5"></script>
+  <script type="module" src="js/app.js?v=8"></script>
 </body>
 </html>
